@@ -163,6 +163,7 @@ public class AllianceManager {
                this.allianceCache.remove(a.getId());
                Bukkit.broadcast(Component.text("連合「" + a.getName() + "」は解散しました。", NamedTextColor.AQUA));
             } catch (SQLException var20) {
+               this.plugin.getLogger().warning("AllianceManager: " + var20.getMessage());
             }
          } else {
             try (
@@ -175,6 +176,7 @@ public class AllianceManager {
                a.removeMember(n.getId());
                leader.sendMessage(Component.text("連合を脱退しました。", NamedTextColor.YELLOW));
             } catch (SQLException var16) {
+               this.plugin.getLogger().warning("AllianceManager: " + var16.getMessage());
             }
          }
       }
@@ -210,6 +212,7 @@ public class AllianceManager {
             this.allianceCache.get(aid).addMember(nid);
          }
       } catch (SQLException var11) {
+         this.plugin.getLogger().warning("AllianceManager: " + var11.getMessage());
       }
    }
 

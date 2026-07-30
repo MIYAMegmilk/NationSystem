@@ -6,12 +6,20 @@ nation:
   min-distance-chunks: 5
   core-block: BEACON
 
+# 領土の保護に関する設定
+protection:
+  # true にすると、その国の国民が着火したTNTだけ領土内のブロックを壊せる（自国の整地用）。
+  # false なら国民が着火しても壊れない。国外の人・着火者不明のTNTは、この設定に関係なく常に壊せない。
+  allow-citizen-tnt: true
+
 # 戦争に関する設定
 war:
   prep-minutes: 1
   core-health: 10
   cooldown-hours: 24
   declare-cost: 5000.0
+  # 【未実装】この項目はコードから読まれていない。戦争中でも領土の保護は解除されない。
+  # 実装するかどうかは未決なので、値を変えても現状は何も変わらない。
   allowed-actions: [BLOCK_BREAK, BLOCK_PLACE, TNT, FLINT_AND_STEEL, BUCKET]
 
 # 独立戦争設定

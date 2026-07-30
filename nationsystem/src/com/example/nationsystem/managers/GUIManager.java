@@ -1,6 +1,7 @@
 package com.example.nationsystem.managers;
 
 import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.gui.NationGuiHolder;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.War;
@@ -56,6 +57,18 @@ public class GUIManager {
       this.plugin = plugin;
    }
 
+   /**
+    * NationSystem のGUIを1枚作る。
+    * 必ずこれを通すこと。{@link NationGuiHolder} が付いていないインベントリは
+    * {@link com.example.nationsystem.listeners.GUIListener} が本物として扱わない。
+    */
+   private Inventory createGui(int size, Component title) {
+      NationGuiHolder holder = new NationGuiHolder();
+      Inventory inv = Bukkit.createInventory(holder, size, title);
+      holder.setInventory(inv);
+      return inv;
+   }
+
    public ItemStack getConfidentialFile(String nationName) {
       ItemStack item = new ItemStack(Material.KNOWLEDGE_BOOK);
       ItemMeta m = item.getItemMeta();
@@ -105,7 +118,7 @@ public class GUIManager {
    }
 
    public void openMainMenu(Player player) {
-      Inventory inv = Bukkit.createInventory(null, 36, MiniMessage.miniMessage().deserialize("<dark_gray><bold>国家管理メニュー</bold></dark_gray>"));
+      Inventory inv = this.createGui(36, MiniMessage.miniMessage().deserialize("<dark_gray><bold>国家管理メニュー</bold></dark_gray>"));
       Nation n = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
       if (n == null) {
          int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
@@ -199,7 +212,7 @@ public class GUIManager {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       if (nid != -1) {
          Nation n = this.plugin.getNationManager().getNation(nid);
-         Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<gold><bold>国家金庫マネージャー</bold></gold>"));
+         Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<gold><bold>国家金庫マネージャー</bold></gold>"));
          inv.setItem(
             4,
             this.createItem(
@@ -222,7 +235,7 @@ public class GUIManager {
    public void openContributionRanking(Player p) {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       if (nid != -1) {
-         Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<light_purple><bold>国内寄付貢献ランキング</bold></light_purple>"));
+         Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<light_purple><bold>国内寄付貢献ランキング</bold></light_purple>"));
          List<NationManager.Contributor> list = this.plugin.getNationManager().getTopContributors(nid, 10);
 
          for (int i = 0; i < list.size(); i++) {
@@ -241,7 +254,7 @@ public class GUIManager {
    }
 
    public void openAllianceMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<green><bold>連合管理メニュー</bold></green>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<green><bold>連合管理メニュー</bold></green>"));
       inv.setItem(10, this.createItem(Material.ANVIL, "<white><bold>連合結成</bold></white>", List.of("<gray>名前をチャットで入力</gray>")));
       inv.setItem(11, this.createItem(Material.WRITABLE_BOOK, "<green><bold>他国招待</bold></green>", List.of("")));
       inv.setItem(12, this.createItem(Material.BOOKSHELF, "<aqua><bold>加盟国一覧</bold></aqua>", List.of("")));
@@ -252,7 +265,7 @@ public class GUIManager {
    }
 
    public void openWarMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<red><bold>宣戦布告対象を選択</bold></red>"));
+      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<red><bold>宣戦布告対象を選択</bold></red>"));
       Nation my = this.plugin.getNationManager().getNationByLeader(p.getUniqueId());
 
       for (Nation n : this.plugin.getNationManager().getAllNations()) {
@@ -265,7 +278,7 @@ public class GUIManager {
    }
 
    public void openRankingMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<dark_gray><bold>国家勢力ランキング</bold></dark_gray>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<dark_gray><bold>国家勢力ランキング</bold></dark_gray>"));
       List<Nation> all = new ArrayList<>(this.plugin.getNationManager().getAllNations());
       all.sort(Comparator.comparingDouble(Nation::getBalance).reversed());
       inv.setItem(10, this.createRankingItem(Material.GOLD_INGOT, "<gold><bold>国庫ランキング</bold></gold>", all, "BALANCE"));
@@ -281,7 +294,7 @@ public class GUIManager {
    }
 
    public void openOfficeMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<blue><bold>役所窓口</bold></blue>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<blue><bold>役所窓口</bold></blue>"));
       Nation n = this.plugin.getNationManager().getNationByLeader(p.getUniqueId());
       if (n != null) {
          inv.setItem(11, this.createItem(Material.BOOK, "<aqua>Lvステータス</aqua>", List.of("現在: Lv" + n.getLevel())));
@@ -306,7 +319,7 @@ public class GUIManager {
    }
 
    public void openCitizenInviteMenu(Player leader) {
-      Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<blue><bold>国民を勧誘する</bold></blue>"));
+      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<blue><bold>国民を勧誘する</bold></blue>"));
 
       for (Player p : Bukkit.getOnlinePlayers()) {
          if (!p.getUniqueId().equals(leader.getUniqueId()) && this.plugin.getNationManager().getPlayerNationId(p.getUniqueId()) == -1) {
@@ -318,7 +331,7 @@ public class GUIManager {
    }
 
    public void openColonyConfirmGUI(Player p, Nation colony) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red><bold>属領解放の最終確認</bold></red>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red><bold>属領解放の最終確認</bold></red>"));
       inv.setItem(4, this.createItem(Material.PAPER, "<white>対象国: <yellow>" + colony.getName() + "</yellow></white>", List.of("<gray>本当に解放しますか？</gray>")));
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green><bold>解放する</bold></green>", List.of("")));
       inv.setItem(15, this.createItem(Material.RED_WOOL, "<red><bold>やめる</bold></red>", List.of("")));
@@ -331,7 +344,7 @@ public class GUIManager {
          Integer aid = this.plugin.getAllianceManager().getNationAllianceId(n.getId());
          if (aid != null) {
             Alliance alliance = this.plugin.getAllianceManager().getAlliance(aid);
-            Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<gold><bold>援軍要請の送信対象国</bold></gold>"));
+            Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<gold><bold>援軍要請の送信対象国</bold></gold>"));
 
             for (int mid : alliance.getMemberNationIds()) {
                if (mid != n.getId()) {
@@ -351,7 +364,7 @@ public class GUIManager {
       Nation n = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
       if (n != null) {
          Set<Integer> reqs = this.plugin.getWarManager().getPendingReinforcementRequests().get(n.getId());
-         Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<light_purple><bold>届いている援軍要請一覧</bold></light_purple>"));
+         Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<light_purple><bold>届いている援軍要請一覧</bold></light_purple>"));
          if (reqs != null) {
             for (int rid : reqs) {
                Nation requester = this.plugin.getNationManager().getNation(rid);
@@ -366,7 +379,7 @@ public class GUIManager {
    }
 
    public void openReinforceDecisionGUI(Player player, Nation requester) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red><bold>援軍要請の可否判断</bold></red>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red><bold>援軍要請の可否判断</bold></red>"));
       inv.setItem(
          4,
          this.createItem(
@@ -381,7 +394,7 @@ public class GUIManager {
    }
 
    public void openWarRequestGUI(Player d, Nation a) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red>宣戦布告の受諾確認</red>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red>宣戦布告の受諾確認</red>"));
       inv.setItem(4, this.createItem(Material.PAPER, "<white>申請国: <yellow>" + a.getName() + "</yellow></white>", List.of("")));
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green>受諾</green>", List.of("")));
       inv.setItem(15, this.createItem(Material.RED_WOOL, "<red>拒否</red>", List.of("")));
@@ -389,7 +402,7 @@ public class GUIManager {
    }
 
    public void openTreatySelectionGUI(Player w, Nation l, TreatyManager.TreatySession s) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<gold>講和条件の選択</gold>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<gold>講和条件の選択</gold>"));
       if (s.indemnityRefused) {
          inv.setItem(11, this.createItem(Material.BARRIER, "<gray><s>\ud83d\udcb0 賠償金</s></gray>", List.of("<red>拒否済み</red>")));
       } else {
@@ -406,7 +419,7 @@ public class GUIManager {
    }
 
    public void openTreatyDecisionGUI(Player l, TreatyManager.TreatySession s) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red>提示された条約への回答</red>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red>提示された条約への回答</red>"));
       String r = s.colonyRequest ? "植民地化" : String.format("%,.0f", s.moneyRequest) + "円";
       inv.setItem(4, this.createItem(Material.PAPER, "<white>条件: <yellow>" + r + "</yellow></white>", List.of("")));
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green>受諾</green>", List.of("")));
@@ -422,7 +435,7 @@ public class GUIManager {
    public void openLogMenu(Player p) {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       if (nid != -1) {
-         Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<blue><bold>国家史跡ログ</bold></blue>"));
+         Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<blue><bold>国家史跡ログ</bold></blue>"));
 
          for (String log : this.plugin.getLogManager().getNationLogs(nid, 45)) {
             inv.addItem(this.createItem(Material.PAPER, "<white>活動記録</white>", List.of(log)));
@@ -433,7 +446,7 @@ public class GUIManager {
    }
 
    public void openAllianceJoinMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<green><bold>届いている招待から選択</bold></green>"));
+      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<green><bold>届いている招待から選択</bold></green>"));
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       if (nid != -1) {
          for (int aid : this.plugin.getAllianceManager().getInvitesForNation(nid)) {
@@ -448,7 +461,7 @@ public class GUIManager {
    }
 
    public void openAllAlliancesList(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<green><bold>連合国一覧 (サーバー全体)</bold></green>"));
+      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<green><bold>連合国一覧 (サーバー全体)</bold></green>"));
 
       for (Alliance a : this.plugin.getAllianceManager().getAllAlliances()) {
          inv.addItem(this.createItem(Material.SHIELD, "<green>連合: " + a.getName() + "</green>", List.of("加盟: " + a.getMemberNationIds().size())));
@@ -461,7 +474,7 @@ public class GUIManager {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       Integer aid = this.plugin.getAllianceManager().getNationAllianceId(nid);
       if (aid != null) {
-         Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<green><bold>連合加盟国一覧</bold></green>"));
+         Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<green><bold>連合加盟国一覧</bold></green>"));
 
          for (int mid : this.plugin.getAllianceManager().getAlliance(aid).getMemberNationIds()) {
             Nation m = this.plugin.getNationManager().getNation(mid);
@@ -478,7 +491,7 @@ public class GUIManager {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       Integer aid = this.plugin.getAllianceManager().getNationAllianceId(nid);
       if (aid != null) {
-         Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<green><bold>招待送信中の国家一覧</bold></green>"));
+         Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<green><bold>招待送信中の国家一覧</bold></green>"));
 
          for (Entry<Integer, Set<Integer>> e : this.plugin.getAllianceManager().getAllInvites().entrySet()) {
             if (e.getValue().contains(aid)) {
@@ -494,7 +507,7 @@ public class GUIManager {
    }
 
    public void openAllianceInviteMenu(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<green><bold>連合に招待する国を選択</bold></green>"));
+      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<green><bold>連合に招待する国を選択</bold></green>"));
       Nation my = this.plugin.getNationManager().getNationByLeader(p.getUniqueId());
 
       for (Nation n : this.plugin.getNationManager().getAllNations()) {
@@ -509,7 +522,7 @@ public class GUIManager {
    public void openCitizenListMenu(Player p) {
       int nid = this.plugin.getNationManager().getPlayerNationId(p.getUniqueId());
       if (nid != -1) {
-         Inventory inv = Bukkit.createInventory(null, 54, MiniMessage.miniMessage().deserialize("<blue><bold>国民一覧</bold></blue>"));
+         Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<blue><bold>国民一覧</bold></blue>"));
 
          for (UUID u : this.plugin.getNationManager().getNationMembers(nid)) {
             OfflinePlayer op = Bukkit.getOfflinePlayer(u);
@@ -523,7 +536,7 @@ public class GUIManager {
    public void openColonyManagementMenu(Player p) {
       Nation n = this.plugin.getNationManager().getNationByLeader(p.getUniqueId());
       if (n != null) {
-         Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red><bold>支配下の属領一覧</bold></red>"));
+         Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red><bold>支配下の属領一覧</bold></red>"));
 
          for (Nation colony : this.plugin.getNationManager().getColonies(n.getId())) {
             inv.addItem(this.createItem(Material.WHITE_BANNER, "<yellow>" + colony.getName() + "</yellow>", List.of("<gray>クリックで解放確認へ</gray>")));
@@ -534,7 +547,7 @@ public class GUIManager {
    }
 
    public void openIndepRequestGUI(Player suz, Nation col) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<red>独立申請の可否判断</red>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<red>独立申請の可否判断</red>"));
       inv.setItem(4, this.createItem(Material.PAPER, "<white>申請国: <yellow>" + col.getName() + "</yellow></white>", List.of("")));
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green><bold>承認</bold></green>", List.of("")));
       inv.setItem(15, this.createItem(Material.RED_WOOL, "<red><bold>拒否</bold></red>", List.of("")));
@@ -542,7 +555,7 @@ public class GUIManager {
    }
 
    public void openCreationConfirmGUI(Player p) {
-      Inventory inv = Bukkit.createInventory(null, 27, MiniMessage.miniMessage().deserialize("<blue><bold>ここで建国しますか？</bold></blue>"));
+      Inventory inv = this.createGui(27, MiniMessage.miniMessage().deserialize("<blue><bold>ここで建国しますか？</bold></blue>"));
       inv.setItem(4, this.createItem(Material.BEACON, "<aqua><bold>建国の最終確認</bold></aqua>", List.of("")));
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green><bold>はい</bold></green>", List.of("")));
       inv.setItem(15, this.createItem(Material.RED_WOOL, "<red><bold>いいえ</bold></red>", List.of("")));

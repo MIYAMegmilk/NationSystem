@@ -2,6 +2,7 @@ package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.api.EconomyHook;
+import com.example.nationsystem.gui.NationGuiHolder;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
 import net.kyori.adventure.text.Component;
@@ -15,6 +16,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
 
@@ -42,29 +44,34 @@ public class GUIListener implements Listener {
       }
    }
 
+   /**
+    * GUIへのドラッグを禁止する。
+    * クリックだけ塞いでドラッグを塞ぎ忘れると、表示専用のGUIにアイテムを置けてしまい、
+    * 仮想インベントリなので閉じた瞬間にそのアイテムが消える。
+    */
+   @EventHandler(
+      priority = EventPriority.HIGHEST
+   )
+   public void onInventoryDrag(InventoryDragEvent event) {
+      if (event.getView().getTopInventory().getHolder() instanceof NationGuiHolder) {
+         for (int slot : event.getRawSlots()) {
+            if (slot < event.getView().getTopInventory().getSize()) {
+               event.setCancelled(true);
+               return;
+            }
+         }
+      }
+   }
+
    @EventHandler(
       priority = EventPriority.HIGHEST
    )
    public void onInventoryClick(InventoryClickEvent event) {
-      String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
-      boolean isOurGUI = title.contains("国家管理")
-         || title.contains("宣戦布告")
-         || title.contains("講和条件")
-         || title.contains("条約")
-         || title.contains("連合")
-         || title.contains("国を選択")
-         || title.contains("一覧")
-         || title.contains("役所窓口")
-         || title.contains("ランキング")
-         || title.contains("ログ")
-         || title.contains("金庫マネージャー")
-         || title.contains("独立申請")
-         || title.contains("勧誘")
-         || title.contains("属領解放")
-         || title.contains("建国しますか")
-         || title.contains("援軍")
-         || title.contains("招待");
+      // 表示名ではなく holder で判定する。表示名はプレイヤーが金床でシャルカーボックス等に
+      // 付けられるため、以前は中身を自作した偽GUIを本物として処理できてしまっていた。
+      boolean isOurGUI = event.getView().getTopInventory().getHolder() instanceof NationGuiHolder;
       if (isOurGUI) {
+         String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
          event.setCancelled(true);
          if (event.getWhoClicked() instanceof Player player) {
             ItemStack clicked = event.getCurrentItem();
@@ -98,7 +105,7 @@ public class GUIListener implements Listener {
                      player.performCommand("nation list");
                   } else if (clicked.getType() == Material.TNT) {
                      player.closeInventory();
-                     this.plugin.getNationManager().deleteNation(player);
+                     this.plugin.getNationManager().requestDeleteNation(player);
                   } else if (clicked.getType() == Material.WRITABLE_BOOK) {
                      String displayName = PlainTextComponentSerializer.plainText().serialize(clicked.getItemMeta().displayName());
                      if (displayName.contains("戦争申請")) {
@@ -256,7 +263,7 @@ public class GUIListener implements Listener {
                      this.plugin.getNationManager().getNationByName(cN).ifPresent(c -> {
                         if (clicked.getType() == Material.LIME_WOOL) {
                            player.closeInventory();
-                           this.plugin.getNationManager().releaseColony(c.getId());
+                           this.plugin.getNationManager().releaseColony(player, c.getId());
                         } else if (clicked.getType() == Material.RED_WOOL) {
                            player.closeInventory();
                            this.plugin.getGuiManager().openColonyManagementMenu(player);
@@ -272,11 +279,16 @@ public class GUIListener implements Listener {
                      player.closeInventory();
                   }
                } else if (title.contains("提示された条約への回答")) {
-                  if (clicked.getType() == Material.LIME_WOOL) {
-                     this.plugin.getTreatyManager().executeTreaty(this.plugin.getNationManager().getPlayerNationId(player.getUniqueId()), true);
+                  // 条約の受諾・拒否は国家代表のみ。以前は所属国IDだけを見ていたため一般国民でも回答できた
+                  Nation answering = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+                  if (answering == null) {
+                     player.closeInventory();
+                     player.sendMessage(Component.text("条約への回答は国家代表のみ可能です。", NamedTextColor.RED));
+                  } else if (clicked.getType() == Material.LIME_WOOL) {
+                     this.plugin.getTreatyManager().executeTreaty(answering.getId(), true);
                      player.closeInventory();
                   } else if (clicked.getType() == Material.RED_WOOL) {
-                     this.plugin.getTreatyManager().executeTreaty(this.plugin.getNationManager().getPlayerNationId(player.getUniqueId()), false);
+                     this.plugin.getTreatyManager().executeTreaty(answering.getId(), false);
                      player.closeInventory();
                   }
                } else if (title.contains("国民を勧誘する")) {

@@ -28,7 +28,6 @@ public class CrimeManager {
    private final Map<UUID, BossBar> bossBars = new HashMap<>();
    private final String TEAM_CRIMINAL = "nation_criminal";
    private final String TEAM_WANTED = "nation_wanted";
-   private final int CRIMINAL_DURATION_SECONDS = 300;
 
    public CrimeManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -56,21 +55,21 @@ public class CrimeManager {
 
    public void setCriminal(Player player, int nationId) {
       UUID uuid = player.getUniqueId();
-      long expiry = System.currentTimeMillis() + 300000L;
+      long expiry = System.currentTimeMillis() + this.plugin.getConfigManager().crimeCriminalDurationSeconds * 1000L;
       if (this.criminalTimers.containsKey(uuid)) {
          this.criminalTimers.put(uuid, expiry);
       } else {
          this.criminalTimers.put(uuid, expiry);
          Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
          player.setScoreboard(board);
-         if (this.getEscapeCount(uuid) < 3) {
+         if (this.getEscapeCount(uuid) < this.plugin.getConfigManager().crimeWantedEscapeCount) {
             board.getTeam("nation_criminal").addEntry(player.getName());
             player.playerListName(Component.text("☠ " + player.getName(), NamedTextColor.RED));
          }
 
          BossBar bar = this.bossBars.get(uuid);
          if (bar == null) {
-            bar = BossBar.bossBar(Component.text("盗賊状態: 残り 5:00", NamedTextColor.RED).decorate(TextDecoration.BOLD), 1.0F, Color.RED, Overlay.PROGRESS);
+            bar = BossBar.bossBar(Component.text(formatRemaining(this.plugin.getConfigManager().crimeCriminalDurationSeconds), NamedTextColor.RED).decorate(TextDecoration.BOLD), 1.0F, Color.RED, Overlay.PROGRESS);
             player.showBossBar(bar);
             this.bossBars.put(uuid, bar);
          }
@@ -113,14 +112,20 @@ public class CrimeManager {
       }, 20L, 20L);
    }
 
+   /** ボスバー用の残り時間表示。 */
+   private static String formatRemaining(long remainingSecs) {
+      long s = Math.max(0L, remainingSecs);
+      return String.format("盗賊状態: 残り %02d:%02d", s / 60L, s % 60L);
+   }
+
    private void updateBossBar(Player player, long expiry) {
       BossBar bar = this.bossBars.get(player.getUniqueId());
       if (bar != null) {
          long remainingSecs = (expiry - System.currentTimeMillis()) / 1000L;
          bar.name(
-            Component.text(String.format("盗賊状態: 残り %02d:%02d", remainingSecs / 60L, remainingSecs % 60L), NamedTextColor.RED).decorate(TextDecoration.BOLD)
+            Component.text(formatRemaining(remainingSecs), NamedTextColor.RED).decorate(TextDecoration.BOLD)
          );
-         bar.progress(Math.max(0.0F, (float)remainingSecs / 300.0F));
+         bar.progress(Math.max(0.0F, Math.min(1.0F, (float)remainingSecs / this.plugin.getConfigManager().crimeCriminalDurationSeconds)));
       }
    }
 
@@ -188,7 +193,7 @@ public class CrimeManager {
          wTeam.removeEntry(player.getName());
       }
 
-      if (escapes >= 3) {
+      if (escapes >= this.plugin.getConfigManager().crimeWantedEscapeCount) {
          if (wTeam != null) {
             wTeam.addEntry(player.getName());
          }
@@ -254,7 +259,10 @@ public class CrimeManager {
          var13.printStackTrace();
       }
 
-      return (escapes > 0 ? 10000 + escapes * 25000 : 0) + extra;
+      return (escapes > 0
+            ? this.plugin.getConfigManager().crimeInitialBounty + escapes * this.plugin.getConfigManager().crimeIncreasePerEscape
+            : 0.0)
+         + extra;
    }
 
    public void addExtraBounty(UUID uuid, double amount) {

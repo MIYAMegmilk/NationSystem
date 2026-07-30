@@ -62,6 +62,7 @@ public class TreatyManager {
          ps.setInt(2, l);
          ps.executeUpdate();
       } catch (SQLException var12) {
+         this.plugin.getLogger().warning("TreatyManager: " + var12.getMessage());
       }
    }
 
@@ -86,6 +87,12 @@ public class TreatyManager {
    }
 
    public void startNegotiation(Player winner, double money, boolean colony) {
+      // 賠償金にも NaN / 負数を入れさせない（NationManager.isValidAmount と同じ理由）
+      if (money != 0.0 && !NationManager.isValidAmount(money)) {
+         winner.sendMessage(Component.text("無効な金額です。", NamedTextColor.RED));
+         return;
+      }
+
       Nation wNation = this.plugin.getNationManager().getNationByLeader(winner.getUniqueId());
       if (wNation != null) {
          Integer lId = this.pendingWins.get(wNation.getId());
@@ -219,6 +226,7 @@ public class TreatyManager {
          ps.setInt(1, id);
          ps.executeUpdate();
       } catch (SQLException var10) {
+         this.plugin.getLogger().warning("TreatyManager: " + var10.getMessage());
       }
    }
 

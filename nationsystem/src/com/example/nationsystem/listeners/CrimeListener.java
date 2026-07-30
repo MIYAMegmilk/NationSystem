@@ -1,7 +1,6 @@
 package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
-import com.example.nationsystem.models.Nation;
 import java.util.Set;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
@@ -35,8 +34,8 @@ public class CrimeListener implements Listener {
                   Block block = inv.getLocation().getBlock();
                   Integer nationId = this.plugin.getTerritoryManager().getNationAt(block.getChunk());
                   if (nationId != null) {
-                     Nation nation = this.plugin.getNationManager().getNation(nationId);
-                     if (nation == null || !nation.getLeaderUUID().equals(player.getUniqueId())) {
+                     // 以前はリーダーしか除外しておらず、一般国民が自国の収納を触るだけで盗賊になっていた
+                     if (!this.plugin.getNationManager().isPlayerInNation(player, nationId)) {
                         if (event.getRawSlot() < inv.getSize()) {
                            this.plugin.getCrimeManager().setCriminal(player, nationId);
                         }

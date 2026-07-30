@@ -10,6 +10,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -123,12 +124,24 @@ public class NationCommand implements TabExecutor {
             }
 
             if (sub.equals("create") && args.length >= 2) {
+               // 通常の建国は役所窓口で建国用ビーコンを購入する導線。
+               // このコマンドは費用もビーコンも要らないため、管理者専用にしておく
+               if (!player.isOp() && !player.hasPermission("nation.admin")) {
+                  player.sendMessage(Component.text("建国は役所窓口の「建国用ビーコン」から行ってください。", NamedTextColor.RED));
+                  return true;
+               }
+
                this.plugin.getNationManager().createNation(player, args[1], player.getLocation());
                return true;
             }
 
             if (sub.equals("delete")) {
-               this.plugin.getNationManager().deleteNation(player);
+               this.plugin.getNationManager().requestDeleteNation(player);
+               return true;
+            }
+
+            if (sub.equals("home")) {
+               this.teleportHome(player);
                return true;
             }
 
@@ -150,10 +163,37 @@ public class NationCommand implements TabExecutor {
       }
    }
 
+   /** 所属国のコアへテレポートする。コアのブロックに埋まらないよう1マス上に出す。 */
+   private void teleportHome(Player player) {
+      int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(Component.text("あなたは国家に所属していません。", NamedTextColor.RED));
+         return;
+      }
+
+      Nation n = this.plugin.getNationManager().getNation(nid);
+      if (n == null || n.getCoreLocation() == null || n.getCoreLocation().getWorld() == null) {
+         player.sendMessage(Component.text("国家の中心が見つかりません。ワールドが読み込まれていない可能性があります。", NamedTextColor.RED));
+         return;
+      }
+
+      Location core = n.getCoreLocation();
+      Location dest = new Location(
+         core.getWorld(),
+         core.getBlockX() + 0.5,
+         core.getBlockY() + 1,
+         core.getBlockZ() + 0.5,
+         player.getLocation().getYaw(),
+         player.getLocation().getPitch()
+      );
+      player.teleport(dest);
+      player.sendMessage(Component.text("国家「" + n.getName() + "」の中心へ移動しました。", NamedTextColor.GREEN));
+   }
+
    @Override
    public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String alias, @NotNull String[] args) {
       if (args.length == 1) {
-         return List.of("create", "delete", "list", "war", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite");
+         return List.of("create", "delete", "home", "list", "war", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite");
       } else if (args.length == 2 && args[0].equalsIgnoreCase("war")) {
          return List.of("declare", "accept", "refuse", "forceend");
       } else if (args.length == 2 && args[0].equalsIgnoreCase("invite")) {

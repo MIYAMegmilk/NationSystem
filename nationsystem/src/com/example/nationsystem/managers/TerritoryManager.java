@@ -34,8 +34,19 @@ public class TerritoryManager {
       }
    }
 
-   public void claimChunk(int id, Chunk c) {
-      this.cache.put(c.getWorld().getName() + "," + c.getX() + "," + c.getZ(), id);
+   /**
+    * チャンクを領有する。
+    * <b>他国が既に領有しているチャンクは奪わない</b>（奪えると建国し直すだけで他国の土地を
+    * 乗っ取れてしまう）。奪わなかった場合は false を返す。
+    */
+   public boolean claimChunk(int id, Chunk c) {
+      String key = c.getWorld().getName() + "," + c.getX() + "," + c.getZ();
+      Integer current = this.cache.get(key);
+      if (current != null && current != id) {
+         return false;
+      }
+
+      this.cache.put(key, id);
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
@@ -47,8 +58,10 @@ public class TerritoryManager {
          ps.setInt(4, id);
          ps.executeUpdate();
       } catch (SQLException var11) {
-         var11.printStackTrace();
+         this.plugin.getLogger().warning("領土の保存に失敗しました (" + key + " -> " + id + "): " + var11.getMessage());
       }
+
+      return true;
    }
 
    public void removeTerritory(int nationId) {
@@ -71,5 +84,18 @@ public class TerritoryManager {
 
    public Integer getNationAt(String world, int cx, int cz) {
       return this.cache.get(world + "," + cx + "," + cz);
+   }
+
+   /** その国が領有しているチャンク数。 */
+   public int getChunkCount(int nationId) {
+      int count = 0;
+
+      for (Integer id : this.cache.values()) {
+         if (id != null && id == nationId) {
+            count++;
+         }
+      }
+
+      return count;
    }
 }

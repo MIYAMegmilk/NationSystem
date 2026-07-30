@@ -9,6 +9,7 @@ commands:
   nation:
     description: 国システムのメインコマンド
     usage: /nation
+    aliases: [n]
   alliance:
     description: 連合システムのメインコマンド
     usage: /alliance

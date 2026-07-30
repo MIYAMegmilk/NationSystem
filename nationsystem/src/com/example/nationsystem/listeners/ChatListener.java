@@ -1,7 +1,10 @@
 package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.managers.NationManager;
 import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -26,6 +29,19 @@ public class ChatListener implements Listener {
    public void onPlayerInput(AsyncChatEvent event) {
       Player player = event.getPlayer();
       String message = PlainTextComponentSerializer.plainText().serialize(event.message()).trim();
+      Long disbandRequestedAt = this.plugin.getNationManager().pendingDisband.remove(player.getUniqueId());
+      if (disbandRequestedAt != null) {
+         if (System.currentTimeMillis() - disbandRequestedAt > NationManager.DISBAND_CONFIRM_MILLIS) {
+            player.sendMessage(Component.text("解散の確認時間が過ぎたため、取り消しました。", NamedTextColor.GRAY));
+         } else if (message.equalsIgnoreCase("confirm")) {
+            event.setCancelled(true);
+            Bukkit.getScheduler().runTask(this.plugin, () -> this.plugin.getNationManager().deleteNation(player));
+            return;
+         } else {
+            player.sendMessage(Component.text("国家の解散を取り消しました。", NamedTextColor.GRAY));
+         }
+      }
+
       if (this.plugin.getNationManager().hasPendingInvite(player.getUniqueId())) {
          if (message.equals("はい")) {
             event.setCancelled(true);
@@ -80,6 +96,7 @@ public class ChatListener implements Listener {
             this.plugin.getTreatyManager().getAwaitingAmount().remove(player.getUniqueId());
             Bukkit.getScheduler().runTask(this.plugin, () -> this.plugin.getTreatyManager().startNegotiation(player, a, false));
          } catch (Exception var7) {
+            this.plugin.getLogger().warning("ChatListener: " + var7.getMessage());
          }
       } else if (this.plugin.getNationManager().awaitingDeposit.containsKey(player.getUniqueId())) {
          event.setCancelled(true);
@@ -89,6 +106,7 @@ public class ChatListener implements Listener {
             double a = Double.parseDouble(message);
             Bukkit.getScheduler().runTask(this.plugin, () -> this.plugin.getNationManager().depositToTreasury(player, id, a));
          } catch (Exception var8) {
+            this.plugin.getLogger().warning("ChatListener: " + var8.getMessage());
          }
       } else if (this.plugin.getNationManager().awaitingWithdraw.containsKey(player.getUniqueId())) {
          event.setCancelled(true);
@@ -98,6 +116,7 @@ public class ChatListener implements Listener {
             double a = Double.parseDouble(message);
             Bukkit.getScheduler().runTask(this.plugin, () -> this.plugin.getNationManager().withdrawFromTreasury(player, id, a));
          } catch (Exception var9) {
+            this.plugin.getLogger().warning("ChatListener: " + var9.getMessage());
          }
       } else {
          if (this.plugin.getNationManager().awaitingRepayment.containsKey(player.getUniqueId())) {
@@ -108,6 +127,7 @@ public class ChatListener implements Listener {
                double a = Double.parseDouble(message);
                Bukkit.getScheduler().runTask(this.plugin, () -> this.plugin.getNationManager().repayNationDebt(player, id, a));
             } catch (Exception var10) {
+               this.plugin.getLogger().warning("ChatListener: " + var10.getMessage());
             }
          }
       }

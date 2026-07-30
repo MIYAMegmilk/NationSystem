@@ -4,6 +4,8 @@ import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.models.Nation;
 import java.util.ArrayList;
 import java.util.List;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -25,7 +27,12 @@ public class TreatyCommand implements TabExecutor {
          if (args.length >= 1) {
             String sub = args[0].toLowerCase();
             if (sub.equals("money") && args.length >= 2) {
-               this.plugin.getTreatyManager().startNegotiation(player, Double.parseDouble(args[1]), false);
+               // parseDouble をそのまま呼ぶと数字以外で例外になり、コンソールにスタックトレースが出る
+               try {
+                  this.plugin.getTreatyManager().startNegotiation(player, Double.parseDouble(args[1]), false);
+               } catch (NumberFormatException var8) {
+                  player.sendMessage(Component.text("金額は数値で指定してください。", NamedTextColor.RED));
+               }
             } else if (sub.equals("colony")) {
                this.plugin.getTreatyManager().startNegotiation(player, 0.0, true);
             } else if (sub.equals("accept")) {

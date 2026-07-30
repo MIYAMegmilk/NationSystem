@@ -24,6 +24,16 @@ public class ConfigManager {
    public int maxLevel;
    public int confidentialFileModelData;
    public Material coreBlockType;
+   /** true にすると、その国の国民が着火したTNTだけ領土内のブロックを壊せる。false なら国民でも壊せない。 */
+   public boolean allowCitizenTnt;
+   /** 何回逃げ切ったら指名手配になるか。 */
+   public int crimeWantedEscapeCount;
+   /** 逃走歴が1回以上ある者に付く基礎賞金。 */
+   public double crimeInitialBounty;
+   /** 逃走1回あたりの賞金加算額。 */
+   public double crimeIncreasePerEscape;
+   /** 盗賊状態が続く秒数。 */
+   public int crimeCriminalDurationSeconds;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
 
@@ -44,12 +54,17 @@ public class ConfigManager {
       }
 
       this.confidentialFileModelData = config.getInt("nation.confidential-file-model-data", 1002);
+      this.allowCitizenTnt = config.getBoolean("protection.allow-citizen-tnt", true);
       this.warPrepMinutes = config.getInt("war.prep-minutes", 1);
       this.warCoreHealth = config.getInt("war.core-health", 10);
       this.warDeclareCost = config.getDouble("war.declare-cost", 5000.0);
       this.indepRequiredMoney = config.getDouble("independence.required-money", 500000.0);
       this.indepMinMinutes = config.getInt("independence.min-minutes-as-colony", 1);
       this.indepProtectionMinutes = config.getInt("independence.protection-minutes-after-win", 14);
+      this.crimeWantedEscapeCount = Math.max(1, config.getInt("crime.wanted-escape-count", 3));
+      this.crimeInitialBounty = config.getDouble("crime.initial-bounty", 10000.0);
+      this.crimeIncreasePerEscape = config.getDouble("crime.increase-per-escape", 25000.0);
+      this.crimeCriminalDurationSeconds = Math.max(1, config.getInt("crime.criminal-duration", 300));
       this.contributionRatio = config.getDouble("economy.contribution-ratio", 1.0);
       this.lootShare1st = config.getDouble("economy.loot-share-1st", 0.1);
       this.lootShare2nd = config.getDouble("economy.loot-share-2nd", 0.05);

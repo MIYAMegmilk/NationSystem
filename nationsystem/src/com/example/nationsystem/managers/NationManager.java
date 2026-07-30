@@ -35,6 +35,16 @@ public class NationManager {
    public final Map<UUID, Integer> awaitingManualLog = new ConcurrentHashMap<>();
    public final Map<UUID, Location> pendingFoundingLocations = new ConcurrentHashMap<>();
    public final Map<UUID, Integer> awaitingWithdraw = new ConcurrentHashMap<>();
+   /**
+    * プレイヤー -> 所属国ID のキャッシュ（未所属は -1）。
+    * 領土内ではブロックを壊すたびに所属を引くため、毎回SELECTを投げると重い。
+    * 更新経路は joinNation / quitNation / deleteNation の3つだけなので、そこで必ず入れ替える。
+    */
+   private final Map<UUID, Integer> playerNationCache = new ConcurrentHashMap<>();
+   /** 解散待ち。値は要求した時刻(ms)。{@link #DISBAND_CONFIRM_MILLIS} を過ぎたら無効。 */
+   public final Map<UUID, Long> pendingDisband = new ConcurrentHashMap<>();
+   /** 解散確認の有効時間。 */
+   public static final long DISBAND_CONFIRM_MILLIS = 60000L;
 
    public NationManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -44,6 +54,7 @@ public class NationManager {
 
    public void load() {
       this.cache.clear();
+      this.playerNationCache.clear();
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
@@ -79,6 +90,17 @@ public class NationManager {
    }
 
    public int getPlayerNationId(UUID u) {
+      Integer cached = this.playerNationCache.get(u);
+      if (cached != null) {
+         return cached;
+      }
+
+      int loaded = this.loadPlayerNationId(u);
+      this.playerNationCache.put(u, loaded);
+      return loaded;
+   }
+
+   private int loadPlayerNationId(UUID u) {
       try {
          int var5;
          try (
@@ -136,6 +158,7 @@ public class NationManager {
             members.add(UUID.fromString(rs.getString("uuid")));
          }
       } catch (SQLException var11) {
+         this.plugin.getLogger().warning("NationManager: " + var11.getMessage());
       }
 
       return members;
@@ -156,6 +179,7 @@ public class NationManager {
             list.add(new NationManager.Contributor(UUID.fromString(rs.getString("uuid")), rs.getDouble("contribution")));
          }
       } catch (SQLException var12) {
+         this.plugin.getLogger().warning("NationManager: " + var12.getMessage());
       }
 
       return list;
@@ -163,8 +187,18 @@ public class NationManager {
 
    public boolean createNation(Player l, String name, Location loc) {
       if (this.getNationByLeader(l.getUniqueId()) != null) {
+         l.sendMessage(Component.text("あなたは既に国家のリーダーです。先に国家を解散してください。", NamedTextColor.RED));
+         return false;
+      } else if (this.getPlayerNationId(l.getUniqueId()) != -1) {
+         l.sendMessage(Component.text("あなたは既に国家に所属しています。先に /nation leave で脱退してください。", NamedTextColor.RED));
          return false;
       } else {
+         String problem = this.checkFoundingSpot(loc);
+         if (problem != null) {
+            l.sendMessage(Component.text(problem, NamedTextColor.RED));
+            return false;
+         }
+
          try {
             boolean var9;
             try (
@@ -221,6 +255,7 @@ public class NationManager {
          ps.setInt(2, id);
          ps.setInt(3, id);
          ps.executeUpdate();
+         this.playerNationCache.put(p.getUniqueId(), id);
          Nation nation = this.cache.get(id);
          String nationName = nation != null ? nation.getName() : "国家";
          p.sendMessage(Component.text("国家「" + nationName + "」に加入しました！", NamedTextColor.GREEN));
@@ -235,7 +270,28 @@ public class NationManager {
          this.checkCapOnMemberChange(id);
          this.plugin.getLogManager().log(id, "JOIN", p.getName() + " が加入。");
       } catch (SQLException var14) {
+         this.plugin.getLogger().warning("NationManager: " + var14.getMessage());
       }
+   }
+
+   /**
+    * 属領を独立させる。実行できるのはその属領を支配している宗主国のリーダーだけ。
+    * 実行者を受け取らないと、GUI経由でいくらでも他人の属領を解放できてしまう。
+    */
+   public void releaseColony(Player actor, int colonyId) {
+      Nation colony = this.cache.get(colonyId);
+      if (colony == null) {
+         actor.sendMessage(Component.text("その国家は存在しません。", NamedTextColor.RED));
+         return;
+      }
+
+      Nation parent = this.getNationByLeader(actor.getUniqueId());
+      if (parent == null || colony.getParentNationId() != parent.getId()) {
+         actor.sendMessage(Component.text("あなたはこの属領の宗主国のリーダーではありません。", NamedTextColor.RED));
+         return;
+      }
+
+      this.releaseColony(colonyId);
    }
 
    public void releaseColony(int colonyId) {
@@ -261,6 +317,7 @@ public class NationManager {
             ps.setInt(1, id);
             ps.executeUpdate();
          } catch (SQLException var11) {
+            this.plugin.getLogger().warning("NationManager: " + var11.getMessage());
          }
       }
    }
@@ -288,8 +345,19 @@ public class NationManager {
       return this.citizenInvites.containsKey(uuid);
    }
 
+   /**
+    * 金額として受け付けてよい値か。
+    * {@code Double.parseDouble} は "NaN" を通してしまい、NaN は {@code <=} や {@code <} の
+    * 比較がすべて false になるため、これを入れないと全ての残高チェックをすり抜ける。
+    */
+   public static boolean isValidAmount(double a) {
+      return Double.isFinite(a) && a > 0.0;
+   }
+
    public void depositToTreasury(Player p, int id, double a) {
-      if (!(a <= 0.0) && !(EconomyHook.getEconomy().getBalance(p) < a)) {
+      if (!isValidAmount(a)) {
+         p.sendMessage(Component.text("無効な金額です。", NamedTextColor.RED));
+      } else if (!(EconomyHook.getEconomy().getBalance(p) < a)) {
          Nation n = this.cache.get(id);
          if (n != null) {
             EconomyHook.getEconomy().withdrawPlayer(p, a);
@@ -304,6 +372,7 @@ public class NationManager {
                ps.setString(2, p.getUniqueId().toString());
                ps.executeUpdate();
             } catch (SQLException var14) {
+               this.plugin.getLogger().warning("NationManager: " + var14.getMessage());
             }
 
             p.sendMessage(Component.text("国庫に " + a + "円 寄付しました。", NamedTextColor.GREEN));
@@ -318,7 +387,7 @@ public class NationManager {
       if (n != null) {
          if (!n.getLeaderUUID().equals(p.getUniqueId())) {
             p.sendMessage(Component.text("国庫からの引き出しは国家代表のみ可能です。", NamedTextColor.RED));
-         } else if (a <= 0.0) {
+         } else if (!isValidAmount(a)) {
             p.sendMessage(Component.text("無効な金額です。", NamedTextColor.RED));
          } else if (n.getBalance() < a) {
             p.sendMessage(Component.text("国庫の残高が不足しています。(現在国庫残高: " + String.format("%,.0f", n.getBalance()) + "円)", NamedTextColor.RED));
@@ -333,6 +402,11 @@ public class NationManager {
    }
 
    public void repayNationDebt(Player p, int id, double a) {
+      if (!isValidAmount(a)) {
+         p.sendMessage(Component.text("無効な金額です。", NamedTextColor.RED));
+         return;
+      }
+
       Nation n = this.cache.get(id);
       if (n != null && !(n.getDebt() <= 0.0)) {
          double act = Math.min(a, n.getDebt());
@@ -381,13 +455,41 @@ public class NationManager {
                      ps.setInt(2, n.getId());
                      ps.executeUpdate();
                   } catch (SQLException var16) {
+                     this.plugin.getLogger().warning("NationManager: " + var16.getMessage());
                   }
 
-                  this.updateTerritory(n);
+                  int skipped = this.updateTerritory(n);
                   l.sendMessage(Component.text("レベル Lv." + next + " にアップ！", NamedTextColor.GREEN));
+                  if (skipped > 0) {
+                     l.sendMessage(Component.text("※ " + skipped + " チャンクは他国の領土のため取得できませんでした。", NamedTextColor.YELLOW));
+                  }
                }
             }
          }
+      }
+   }
+
+   /**
+    * 解散の確認を求める。実際に消すのはチャットで confirm と入力されたとき
+    * （{@link com.example.nationsystem.listeners.ChatListener}）。
+    * 解散できない条件はここで先に弾き、確認を取ってから断る、という流れにはしない。
+    */
+   public void requestDeleteNation(Player l) {
+      Nation n = this.getNationByLeader(l.getUniqueId());
+      if (n == null) {
+         l.sendMessage(Component.text("あなたは国家のリーダーではありません。", NamedTextColor.RED));
+      } else if (n.getDebt() > 0.0) {
+         l.sendMessage(Component.text("借金が残っているため、完済するまで国家を解散できません。", NamedTextColor.RED));
+      } else {
+         this.pendingDisband.put(l.getUniqueId(), System.currentTimeMillis());
+         int members = this.getMemberCount(n.getId());
+         l.sendMessage(Component.text("━━━━━━━━━━━━━━━━━━━━", NamedTextColor.DARK_RED));
+         l.sendMessage(Component.text("国家「" + n.getName() + "」を解散しようとしています。", NamedTextColor.RED, TextDecoration.BOLD));
+         l.sendMessage(Component.text("領土 " + this.plugin.getTerritoryManager().getChunkCount(n.getId()) + " チャンクと国民 " + members + " 名の所属が失われます。", NamedTextColor.GRAY));
+         l.sendMessage(Component.text("この操作は取り消せません。", NamedTextColor.GRAY));
+         l.sendMessage(Component.text("本当に解散する場合は 60秒以内に ", NamedTextColor.YELLOW).append(Component.text("confirm", NamedTextColor.WHITE, TextDecoration.BOLD)).append(Component.text(" とチャットに入力してください。", NamedTextColor.YELLOW)));
+         l.sendMessage(Component.text("それ以外を入力すると取り消されます。", NamedTextColor.GRAY));
+         l.sendMessage(Component.text("━━━━━━━━━━━━━━━━━━━━", NamedTextColor.DARK_RED));
       }
    }
 
@@ -403,15 +505,22 @@ public class NationManager {
                   ps.executeUpdate();
                }
 
+               List<UUID> formerMembers = this.getNationMembers(n.getId());
+
                try (PreparedStatement ps = conn.prepareStatement("UPDATE player_stats SET nation_id = -1, contribution = 0 WHERE nation_id = ?")) {
                   ps.setInt(1, n.getId());
                   ps.executeUpdate();
+               }
+
+               for (UUID member : formerMembers) {
+                  this.playerNationCache.put(member, -1);
                }
 
                this.plugin.getTerritoryManager().removeTerritory(n.getId());
                this.cache.remove(n.getId());
                l.sendMessage(Component.text("国家を解散しました。", NamedTextColor.YELLOW));
             } catch (SQLException var13) {
+               this.plugin.getLogger().warning("NationManager: " + var13.getMessage());
             }
          }
       }
@@ -433,6 +542,7 @@ public class NationManager {
          ps.setInt(7, n.getId());
          ps.executeUpdate();
       } catch (SQLException var10) {
+         this.plugin.getLogger().warning("NationManager: " + var10.getMessage());
       }
    }
 
@@ -447,9 +557,11 @@ public class NationManager {
             ) {
                ps.setString(1, p.getUniqueId().toString());
                ps.executeUpdate();
+               this.playerNationCache.put(p.getUniqueId(), -1);
                p.sendMessage(Component.text("脱退しました。", NamedTextColor.YELLOW));
                this.checkCapOnMemberChange(nid);
             } catch (SQLException var12) {
+               this.plugin.getLogger().warning("NationManager: " + var12.getMessage());
             }
          }
       }
@@ -561,15 +673,64 @@ public class NationManager {
          : false;
    }
 
-   public void updateTerritory(Nation n) {
+   /**
+    * コアを中心にレベル相応の範囲を領有する。
+    * 他国が既に持っているチャンクは奪わないので、実際に取れなかった数を返す。
+    */
+   public int updateTerritory(Nation n) {
       int r = this.plugin.getConfigManager().getLevelSize(n.getLevel());
       Chunk c = n.getCoreLocation().getChunk();
+      int skipped = 0;
 
       for (int x = -r; x <= r; x++) {
          for (int z = -r; z <= r; z++) {
-            this.plugin.getTerritoryManager().claimChunk(n.getId(), c.getWorld().getChunkAt(c.getX() + x, c.getZ() + z));
+            if (!this.plugin.getTerritoryManager().claimChunk(n.getId(), c.getWorld().getChunkAt(c.getX() + x, c.getZ() + z))) {
+               skipped++;
+            }
          }
       }
+
+      return skipped;
+   }
+
+   /**
+    * そこに建国してよいか調べる。問題があれば理由の文言を返し、無ければ null。
+    *
+    * <p>以前はこの検査が無く、{@code claimChunk} が INSERT OR REPLACE だったため、
+    * 他国の領土のど真ん中で建国するだけでチャンクを奪えた。
+    */
+   public String checkFoundingSpot(Location loc) {
+      if (loc == null || loc.getWorld() == null) {
+         return "建国する場所を特定できませんでした。";
+      }
+
+      int r = this.plugin.getConfigManager().getLevelSize(1);
+      String world = loc.getWorld().getName();
+      int cx = loc.getBlockX() >> 4;
+      int cz = loc.getBlockZ() >> 4;
+
+      for (int x = -r; x <= r; x++) {
+         for (int z = -r; z <= r; z++) {
+            Integer owner = this.plugin.getTerritoryManager().getNationAt(world, cx + x, cz + z);
+            if (owner != null) {
+               Nation o = this.cache.get(owner);
+               return "この場所は既に国家「" + (o != null ? o.getName() : "不明") + "」の領土です。";
+            }
+         }
+      }
+
+      int min = this.plugin.getConfigManager().minDistanceChunks;
+      for (Nation other : this.cache.values()) {
+         Location core = other.getCoreLocation();
+         if (core != null && core.getWorld() != null && core.getWorld().getName().equals(world)) {
+            int dist = Math.max(Math.abs((core.getBlockX() >> 4) - cx), Math.abs((core.getBlockZ() >> 4) - cz));
+            if (dist < min) {
+               return "国家「" + other.getName() + "」に近すぎます。他国の中心から " + min + " チャンク以上離れてください。（現在 " + dist + " チャンク）";
+            }
+         }
+      }
+
+      return null;
    }
 
    public Nation getNation(int id) {
