@@ -1,0 +1,17 @@
+name: NationSystem
+version: 1.0
+main: com.example.nationsystem.NationPlugin
+api-version: '1.21'
+prefix: NationSystem
+depend: [Vault]
+softdepend: [PlaceholderAPI]
+commands:
+  nation:
+    description: 国システムのメインコマンド
+    usage: /nation
+  alliance:
+    description: 連合システムのメインコマンド
+    usage: /alliance
+  treaty:
+    description: 講和会議システムのメインコマンド
+    usage: /treaty

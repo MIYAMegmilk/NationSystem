@@ -1,0 +1,77 @@
+package com.example.nationsystem.listeners;
+
+import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.models.War;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+
+public class WarListener implements Listener {
+   private final NationPlugin plugin;
+
+   public WarListener(NationPlugin plugin) {
+      this.plugin = plugin;
+   }
+
+   @EventHandler(
+      priority = EventPriority.HIGHEST,
+      ignoreCancelled = false
+   )
+   public void onCoreAttack(EntityDamageByEntityEvent event) {
+      Entity victim = event.getEntity();
+      if (victim.hasMetadata("WarCore")) {
+         Player attacker = null;
+         if (event.getDamager() instanceof Player p) {
+            attacker = p;
+         } else if (event.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) {
+            attacker = p;
+         }
+
+         if (attacker != null) {
+            int coreNationId = victim.getMetadata("WarCore").get(0).asInt();
+            int attackerNationId = this.plugin.getNationManager().getPlayerNationId(attacker.getUniqueId());
+            if (attackerNationId == coreNationId) {
+               attacker.sendMessage(Component.text("自軍のコアです！守ってください！", NamedTextColor.RED));
+               event.setCancelled(true);
+            } else {
+               War war = this.plugin.getWarManager().getWarAsMember(coreNationId);
+               if (war != null && war.getStatus() == War.WarStatus.ACTIVE) {
+                  boolean isAttackerTeam = attackerNationId == war.getAttackerId() || war.getAttackerHelpers().contains(attackerNationId);
+                  boolean isDefenderTeam = attackerNationId == war.getDefenderId() || war.getDefenderHelpers().contains(attackerNationId);
+                  boolean isCoreAttacker = coreNationId == war.getAttackerId();
+                  boolean isCoreDefender = coreNationId == war.getDefenderId();
+                  if (!isAttackerTeam && !isDefenderTeam) {
+                     attacker.sendMessage(Component.text("あなたはこの戦争に参加していないため、コアを攻撃できません。", NamedTextColor.RED));
+                     event.setCancelled(true);
+                     return;
+                  }
+
+                  if (isCoreAttacker && isAttackerTeam) {
+                     attacker.sendMessage(Component.text("味方のコアです！守ってください！", NamedTextColor.RED));
+                     event.setCancelled(true);
+                     return;
+                  }
+
+                  if (isCoreDefender && isDefenderTeam) {
+                     attacker.sendMessage(Component.text("味方のコアです！守ってください！", NamedTextColor.RED));
+                     event.setCancelled(true);
+                     return;
+                  }
+
+                  double damage = event.getFinalDamage();
+                  event.setDamage(0.0);
+                  this.plugin.getWarManager().damageCore(attacker, coreNationId, damage);
+               } else {
+                  event.setCancelled(true);
+               }
+            }
+         }
+      }
+   }
+}

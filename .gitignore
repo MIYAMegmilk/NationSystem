@@ -1,0 +1,24 @@
+# ビルド成果物
+# 先頭の / はリポジトリのルート限定という意味。付けないと embed/ 配下の
+# 同名ディレクトリ（embed/com/yourserver/nationsystem/libs/ など）にも一致してしまう。
+/nationsystem/out/
+/dist/
+/build/
+/target/
+
+# jar は置かない。
+# 復元元の配布 jar も、ビルド用に各自が用意する paper-api / VaultAPI も対象。
+# embed/ は .class を直接置いているので、この指定には掛からない。
+*.jar
+/libs/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+desktop.ini
+
+# ローカル環境固有・秘匿情報
+.env
+*.rcon-pass

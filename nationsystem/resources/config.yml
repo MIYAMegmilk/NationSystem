@@ -1,0 +1,43 @@
+# NationSystem 総合設定ファイル
+
+# 建国に関する設定
+nation:
+  setup-cost: 10000.0
+  min-distance-chunks: 5
+  core-block: BEACON
+
+# 戦争に関する設定
+war:
+  prep-minutes: 1
+  core-health: 10
+  cooldown-hours: 24
+  declare-cost: 5000.0
+  allowed-actions: [BLOCK_BREAK, BLOCK_PLACE, TNT, FLINT_AND_STEEL, BUCKET]
+
+# 独立戦争設定
+independence:
+  required-money: 500000.0      # 独立申請に必要な国庫金
+  min-minutes-as-colony: 1      # 【テスト用】独立申請が可能になるまでの時間（分）
+  protection-minutes-after-win: 14 # 【テスト用】独立成功後の再植民地化保護期間（分）
+
+# 経済・貢献度設定
+economy:
+  contribution-ratio: 1.0
+  loot-share-1st: 0.10
+  loot-share-2nd: 0.05
+  loot-share-3rd: 0.03
+
+# 犯罪・懸賞金
+crime:
+  wanted-escape-count: 3
+  initial-bounty: 10000.0
+  increase-per-escape: 25000.0
+  criminal-duration: 300
+
+# 国家レベル
+levels:
+  1: { cost: 0, size: 1 }
+  2: { cost: 50000, size: 2 }
+  3: { cost: 100000, size: 3 }
+  4: { cost: 250000, size: 4 }
+  5: { cost: 500000, size: 5 }

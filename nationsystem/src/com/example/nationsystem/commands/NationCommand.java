@@ -1,0 +1,171 @@
+package com.example.nationsystem.commands;
+
+import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.models.Nation;
+import java.util.ArrayList;
+import java.util.List;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabExecutor;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Villager;
+import org.bukkit.inventory.ItemStack;
+import org.jetbrains.annotations.NotNull;
+
+public class NationCommand implements TabExecutor {
+   private final NationPlugin plugin;
+
+   public NationCommand(NationPlugin plugin) {
+      this.plugin = plugin;
+   }
+
+   @Override
+   public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
+      if (!(sender instanceof Player player)) {
+         return true;
+      } else {
+         if (args.length >= 1) {
+            String sub = args[0].toLowerCase();
+            if (sub.equals("accept")) {
+               this.plugin.getNationManager().handleInviteResponse(player, true);
+               return true;
+            }
+
+            if (sub.equals("refuse")) {
+               this.plugin.getNationManager().handleInviteResponse(player, false);
+               return true;
+            }
+
+            if (sub.equals("leave")) {
+               this.plugin.getNationManager().quitNation(player);
+               return true;
+            }
+
+            if (sub.equals("getfile") && (player.isOp() || player.hasPermission("nation.admin"))) {
+               int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+               String nationName = nid != -1 ? this.plugin.getNationManager().getNation(nid).getName() : "管理者";
+               player.getInventory().addItem(new ItemStack[]{this.plugin.getGuiManager().getConfidentialFile(nationName)});
+               player.sendMessage(Component.text(nationName + "の機密情報ファイルを発行しました。", NamedTextColor.GREEN));
+               return true;
+            }
+
+            if (sub.equals("spawnnpc") && player.isOp()) {
+               Villager v = (Villager)player.getWorld().spawnEntity(player.getLocation(), EntityType.VILLAGER);
+               v.customName(Component.text("国家役人", NamedTextColor.DARK_BLUE).decorate(TextDecoration.BOLD));
+               v.setAI(false);
+               v.setInvulnerable(true);
+               return true;
+            }
+
+            if (sub.equals("deletenpc") && player.isOp()) {
+               double radius = 3.0;
+               int count = 0;
+
+               for (Entity e : player.getNearbyEntities(radius, radius, radius)) {
+                  if (e instanceof Villager v && v.customName() != null && PlainTextComponentSerializer.plainText().serialize(v.customName()).contains("国家役人")) {
+                     v.remove();
+                     count++;
+                  }
+               }
+
+               player.sendMessage(Component.text(count + "体の国家役人を削除しました。", NamedTextColor.GREEN));
+               return true;
+            }
+
+            if (sub.equals("list")) {
+               player.sendMessage(Component.text("╔════════════════════════════════════╗", NamedTextColor.DARK_GRAY, TextDecoration.BOLD));
+
+               for (Nation n : this.plugin.getNationManager().getAllNations()) {
+                  String leader = Bukkit.getOfflinePlayer(n.getLeaderUUID()).getName();
+                  int m = this.plugin.getNationManager().getMemberCount(n.getId());
+                  player.sendMessage(
+                     ((TextComponent)((TextComponent)((TextComponent)Component.text(" • ", NamedTextColor.YELLOW)
+                                 .append(Component.text(n.getName(), NamedTextColor.WHITE, TextDecoration.BOLD)))
+                              .append(Component.text(" [Lv." + n.getLevel() + "] | ", NamedTextColor.GRAY)))
+                           .append(Component.text("\ud83d\udc65 " + m + "名 | ", NamedTextColor.WHITE)))
+                        .append(Component.text(leader != null ? leader : "不明", NamedTextColor.GRAY))
+                  );
+               }
+
+               player.sendMessage(Component.text("╚════════════════════════════════════╝", NamedTextColor.DARK_GRAY, TextDecoration.BOLD));
+               return true;
+            }
+
+            if (sub.equals("war") && args.length >= 2) {
+               String action = args[1].toLowerCase();
+               if (action.equals("declare") && args.length >= 3) {
+                  this.plugin.getWarManager().requestWar(player, args[2]);
+                  return true;
+               }
+
+               if (action.equals("accept")) {
+                  this.plugin.getWarManager().acceptWar(player);
+                  return true;
+               }
+
+               if (action.equals("refuse")) {
+                  this.plugin.getWarManager().refuseWar(player);
+                  return true;
+               }
+
+               if (action.equals("forceend") && args.length >= 3 && player.isOp()) {
+                  this.plugin.getWarManager().forceEndWar(player, args[2]);
+                  return true;
+               }
+            }
+
+            if (sub.equals("create") && args.length >= 2) {
+               this.plugin.getNationManager().createNation(player, args[1], player.getLocation());
+               return true;
+            }
+
+            if (sub.equals("delete")) {
+               this.plugin.getNationManager().deleteNation(player);
+               return true;
+            }
+
+            if (sub.equals("invite") && args.length >= 2) {
+               Player target = Bukkit.getPlayer(args[1]);
+               if (target != null) {
+                  this.plugin.getNationManager().sendCitizenInvite(player, target);
+               } else {
+                  player.sendMessage(Component.text("そのプレイヤーは見つかりません。", NamedTextColor.RED));
+               }
+
+               return true;
+            }
+         } else {
+            this.plugin.getGuiManager().openMainMenu(player);
+         }
+
+         return true;
+      }
+   }
+
+   @Override
+   public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String alias, @NotNull String[] args) {
+      if (args.length == 1) {
+         return List.of("create", "delete", "list", "war", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite");
+      } else if (args.length == 2 && args[0].equalsIgnoreCase("war")) {
+         return List.of("declare", "accept", "refuse", "forceend");
+      } else if (args.length == 2 && args[0].equalsIgnoreCase("invite")) {
+         List<String> names = new ArrayList<>();
+
+         for (Player p : Bukkit.getOnlinePlayers()) {
+            names.add(p.getName());
+         }
+
+         return names;
+      } else {
+         return new ArrayList<>();
+      }
+   }
+}
