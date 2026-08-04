@@ -30,7 +30,9 @@ public class TerritoryListener implements Listener {
          String world = to.getWorld().getName();
          Integer toId = this.plugin.getTerritoryManager().getNationAt(to.getChunk());
          Integer fromId = this.plugin.getTerritoryManager().getNationAt(from.getChunk());
-         if (toId != fromId) {
+         // Integer 同士を != で比べると参照比較になる。Integer のキャッシュは -128〜127 なので、
+         // 国が128個を超えた時点で「同じ国の中を歩いても毎回入国判定」になっていた。
+         if (!java.util.Objects.equals(toId, fromId)) {
             if (toId != null) {
                Nation n = this.plugin.getNationManager().getNation(toId);
                p.sendActionBar(Component.text("入国: " + (n != null ? n.getName() : "不明"), NamedTextColor.GREEN));

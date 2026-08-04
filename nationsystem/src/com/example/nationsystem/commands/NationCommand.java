@@ -50,6 +50,37 @@ public class NationCommand implements TabExecutor {
                return true;
             }
 
+            if (sub.equals("claim")) {
+               String error = this.plugin.getNationManager().claimHere(player);
+               if (error != null) {
+                  player.sendMessage(Component.text(error, NamedTextColor.RED));
+               }
+
+               return true;
+            }
+
+            if (sub.equals("nexus")) {
+               if (this.plugin.getNationManager().isAwaitingNexusMove(player)) {
+                  this.plugin.getNationManager().cancelNexusMove(player);
+               } else {
+                  String error = this.plugin.getNationManager().startNexusMove(player);
+                  if (error != null) {
+                     player.sendMessage(Component.text(error, NamedTextColor.RED));
+                  }
+               }
+
+               return true;
+            }
+
+            if (sub.equals("unclaim")) {
+               String error = this.plugin.getNationManager().unclaimHere(player);
+               if (error != null) {
+                  player.sendMessage(Component.text(error, NamedTextColor.RED));
+               }
+
+               return true;
+            }
+
             if (sub.equals("getfile") && (player.isOp() || player.hasPermission("nation.admin"))) {
                int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
                String nationName = nid != -1 ? this.plugin.getNationManager().getNation(nid).getName() : "管理者";
@@ -193,7 +224,19 @@ public class NationCommand implements TabExecutor {
    @Override
    public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String alias, @NotNull String[] args) {
       if (args.length == 1) {
-         return List.of("create", "delete", "home", "list", "war", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite");
+         String prefix = args[0].toLowerCase();
+         List<String> subs = List.of(
+            "create", "delete", "home", "list", "war", "claim", "unclaim", "nexus", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite"
+         );
+         List<String> matched = new ArrayList<>();
+
+         for (String s : subs) {
+            if (s.startsWith(prefix)) {
+               matched.add(s);
+            }
+         }
+
+         return matched;
       } else if (args.length == 2 && args[0].equalsIgnoreCase("war")) {
          return List.of("declare", "accept", "refuse", "forceend");
       } else if (args.length == 2 && args[0].equalsIgnoreCase("invite")) {

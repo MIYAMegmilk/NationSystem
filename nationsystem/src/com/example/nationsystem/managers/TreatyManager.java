@@ -41,8 +41,8 @@ public class TreatyManager {
          while (rs.next()) {
             this.pendingWins.put(rs.getInt(1), rs.getInt(2));
          }
-      } catch (SQLException var12) {
-         var12.printStackTrace();
+      } catch (SQLException e) {
+         this.plugin.getLogger().severe("講和権（pending_treaties）の読み込みに失敗しました。勝者の講和権が失われた状態で起動します: " + e.getMessage());
       }
    }
 

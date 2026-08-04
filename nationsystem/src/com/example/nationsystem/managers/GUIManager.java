@@ -107,6 +107,8 @@ public class GUIManager {
          meta.lore(
             List.of(
                Component.text("地面に設置して建国を開始します。", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+               Component.text("設置した場所が国家のコアになります。", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+               Component.text("コアは右クリックで管理メニューを開けます。", NamedTextColor.AQUA).decoration(TextDecoration.ITALIC, false),
                Component.text("※設置すると消費されます。", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false)
             )
          );

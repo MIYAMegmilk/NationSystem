@@ -24,6 +24,8 @@ public class ConfigManager {
    public int maxLevel;
    public int confidentialFileModelData;
    public Material coreBlockType;
+   /** コア（nexus）の移設1回あたりに国庫から引く金額。 */
+   public double nexusMoveCost;
    /** true にすると、その国の国民が着火したTNTだけ領土内のブロックを壊せる。false なら国民でも壊せない。 */
    public boolean allowCitizenTnt;
    /** 何回逃げ切ったら指名手配になるか。 */
@@ -36,6 +38,8 @@ public class ConfigManager {
    public int crimeCriminalDurationSeconds;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
+   /** レベル -> 領有できるチャンク数の上限。config の {@code levels.<lv>.max-chunks}。 */
+   private final Map<Integer, Integer> levelMaxChunks = new HashMap<>();
 
    public ConfigManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -47,6 +51,7 @@ public class ConfigManager {
       this.plugin.reloadConfig();
       FileConfiguration config = this.plugin.getConfig();
       this.nationCreateCost = config.getDouble("nation.setup-cost", 10000.0);
+      this.nexusMoveCost = Math.max(0.0, config.getDouble("nation.nexus-move-cost", 50000.0));
       this.minDistanceChunks = config.getInt("nation.min-distance-chunks", 5);
       this.coreBlockType = Material.matchMaterial(config.getString("nation.core-block", "BEACON"));
       if (this.coreBlockType == null) {
@@ -71,6 +76,7 @@ public class ConfigManager {
       this.lootShare3rd = config.getDouble("economy.loot-share-3rd", 0.03);
       this.levelCosts.clear();
       this.levelSizes.clear();
+      this.levelMaxChunks.clear();
       ConfigurationSection levelsSection = config.getConfigurationSection("levels");
       if (levelsSection != null) {
          for (String key : levelsSection.getKeys(false)) {
@@ -80,9 +86,15 @@ public class ConfigManager {
                if (lvSec != null) {
                   this.levelCosts.put(lv, lvSec.getDouble("cost"));
                   this.levelSizes.put(lv, lvSec.getInt("size"));
+                  if (lvSec.contains("max-chunks")) {
+                     this.levelMaxChunks.put(lv, Math.max(1, lvSec.getInt("max-chunks")));
+                  }
                } else {
                   this.levelCosts.put(lv, levelsSection.getDouble(key + ".cost"));
                   this.levelSizes.put(lv, levelsSection.getInt(key + ".size"));
+                  if (levelsSection.contains(key + ".max-chunks")) {
+                     this.levelMaxChunks.put(lv, Math.max(1, levelsSection.getInt(key + ".max-chunks")));
+                  }
                }
             } catch (NumberFormatException var7) {
             }
@@ -110,6 +122,23 @@ public class ConfigManager {
             default -> 9.9999999E7;
          };
       }
+   }
+
+   /**
+    * そのレベルで領有できるチャンク数の上限。
+    *
+    * <p>{@code levels.<lv>.max-chunks} が書かれていればその値。
+    * 書かれていなければ、従来の「コア中心・半径 {@code size} の正方形」と同じ総数
+    * （{@code (2×size+1)²}）にフォールバックする。Lv1 なら 9。
+    */
+   public int getLevelMaxChunks(int lv) {
+      Integer explicit = this.levelMaxChunks.get(lv);
+      if (explicit != null) {
+         return explicit;
+      }
+
+      int side = 2 * this.getLevelSize(lv) + 1;
+      return side * side;
    }
 
    public int getLevelSize(int lv) {

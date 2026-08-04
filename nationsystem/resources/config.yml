@@ -5,6 +5,9 @@ nation:
   setup-cost: 10000.0
   min-distance-chunks: 5
   core-block: BEACON
+  # コア（nexus）の移設1回あたりに国庫から引く金額。/nation nexus で使う。
+  # 0 にすると無料。移設先は自国の領土内に限られる。
+  nexus-move-cost: 50000.0
 
 # 領土の保護に関する設定
 protection:
@@ -43,9 +46,17 @@ crime:
   criminal-duration: 300
 
 # 国家レベル
+# max-chunks はそのレベルで領有できるチャンク数の上限。
+# 建国直後はコアのある1チャンクだけを持ち、あとは /nation claim で1チャンクずつ広げる。
+# 省略すると (2 × size + 1)^2 にフォールバックする（size:1 なら 9）。
 levels:
-  1: { cost: 0, size: 1 }
-  2: { cost: 50000, size: 2 }
-  3: { cost: 100000, size: 3 }
-  4: { cost: 250000, size: 4 }
-  5: { cost: 500000, size: 5 }
+  1: { cost: 0, size: 1, max-chunks: 9 }
+  2: { cost: 50000, size: 2, max-chunks: 25 }
+  3: { cost: 100000, size: 3, max-chunks: 49 }
+  4: { cost: 250000, size: 4, max-chunks: 81 }
+  5: { cost: 500000, size: 5, max-chunks: 121 }
+  6: { cost: 750000, size: 6, max-chunks: 169 }
+  7: { cost: 1000000, size: 7, max-chunks: 225 }
+  8: { cost: 1250000, size: 8, max-chunks: 289 }
+  9: { cost: 1500000, size: 9, max-chunks: 361 }
+  10: { cost: 2000000, size: 10, max-chunks: 441 }

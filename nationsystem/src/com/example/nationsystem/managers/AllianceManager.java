@@ -56,8 +56,8 @@ public class AllianceManager {
                this.nationToAlliance.put(nId, aId);
             }
          }
-      } catch (SQLException var11) {
-         var11.printStackTrace();
+      } catch (SQLException e) {
+         this.plugin.getLogger().severe("連合データの読み込みに失敗しました。連合が存在しない状態で起動します: " + e.getMessage());
       }
    }
 

@@ -28,8 +28,8 @@ public class LogManager {
          ps.setString(3, content);
          ps.setString(4, LocalDateTime.now().format(this.formatter));
          ps.executeUpdate();
-      } catch (SQLException var12) {
-         var12.printStackTrace();
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家ログの記録に失敗しました (nation=" + nationId + " type=" + type + "): " + e.getMessage());
       }
    }
 
@@ -57,8 +57,8 @@ public class LogManager {
             };
             logs.add("<dark_gray>[" + rs.getString("timestamp") + "]</dark_gray> " + typeEmoji + " <white>" + rs.getString("content") + "</white>");
          }
-      } catch (SQLException var14) {
-         var14.printStackTrace();
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家ログの読み込みに失敗しました: " + e.getMessage());
       }
 
       return logs;

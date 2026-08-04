@@ -159,7 +159,7 @@ public class CrimeManager {
          ps.setString(1, uuid.toString());
          ps.executeUpdate();
       } catch (SQLException var12) {
-         var12.printStackTrace();
+         this.plugin.getLogger().warning("犯罪状態のリセットに失敗しました (" + uuid + "): " + var12.getMessage());
       }
 
       if (player != null) {
@@ -215,7 +215,7 @@ public class CrimeManager {
          ps.setString(1, uuid.toString());
          ps.executeUpdate();
       } catch (SQLException var10) {
-         var10.printStackTrace();
+         this.plugin.getLogger().warning("逃走回数の加算に失敗しました (" + uuid + "): " + var10.getMessage());
       }
    }
 
@@ -237,7 +237,7 @@ public class CrimeManager {
 
          return var5;
       } catch (SQLException var10) {
-         var10.printStackTrace();
+         this.plugin.getLogger().warning("逃走回数の取得に失敗しました (" + uuid + "): " + var10.getMessage());
          return 0;
       }
    }
@@ -256,7 +256,7 @@ public class CrimeManager {
             extra = rs.getDouble("extra_bounty");
          }
       } catch (SQLException var13) {
-         var13.printStackTrace();
+         this.plugin.getLogger().warning("懸賞金の取得に失敗しました (" + uuid + "): " + var13.getMessage());
       }
 
       return (escapes > 0
@@ -277,7 +277,7 @@ public class CrimeManager {
          ps.setDouble(3, amount);
          ps.executeUpdate();
       } catch (SQLException var12) {
-         var12.printStackTrace();
+         this.plugin.getLogger().warning("懸賞金の加算に失敗しました (" + uuid + "): " + var12.getMessage());
       }
    }
 

@@ -10,7 +10,8 @@ public class Nation {
    private final UUID leaderUUID;
    private final LocalDateTime createdAt;
    private int level;
-   private final Location coreLocation;
+   /** コアの位置。{@code /nation nexus} で移設できるので final ではない。 */
+   private Location coreLocation;
    private int parentNationId;
    private double balance;
    private double debt;
@@ -75,6 +76,16 @@ public class Nation {
 
    public Location getCoreLocation() {
       return this.coreLocation;
+   }
+
+   /**
+    * コアの位置を差し替える。
+    *
+    * <p>{@code NationManager.moveNexusTo} からのみ呼ぶこと。
+    * 位置の索引（{@code coreBlocks} / {@code coresByChunk}）と DB も同時に更新しないと食い違う。
+    */
+   public void setCoreLocation(Location coreLocation) {
+      this.coreLocation = coreLocation;
    }
 
    public int getParentNationId() {

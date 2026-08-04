@@ -7,6 +7,7 @@ import com.example.nationsystem.commands.TreatyCommand;
 import com.example.nationsystem.database.DatabaseManager;
 import com.example.nationsystem.listeners.ChatListener;
 import com.example.nationsystem.listeners.CombatListener;
+import com.example.nationsystem.listeners.CoreBlockListener;
 import com.example.nationsystem.listeners.CrimeListener;
 import com.example.nationsystem.listeners.GUIListener;
 import com.example.nationsystem.listeners.NPCListener;
@@ -22,6 +23,8 @@ import com.example.nationsystem.managers.NationManager;
 import com.example.nationsystem.managers.TerritoryManager;
 import com.example.nationsystem.managers.TreatyManager;
 import com.example.nationsystem.managers.WarManager;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public class NationPlugin extends JavaPlugin {
@@ -46,7 +49,7 @@ public class NationPlugin extends JavaPlugin {
       } else {
          this.configManager = new ConfigManager(this);
          this.databaseManager = new DatabaseManager();
-         this.databaseManager.setup(this.getDataFolder().getAbsolutePath());
+         this.databaseManager.setup(this.getDataFolder().getAbsolutePath(), this.getLogger());
          this.logManager = new LogManager(this);
          this.territoryManager = new TerritoryManager(this);
          this.nationManager = new NationManager(this);
@@ -55,9 +58,11 @@ public class NationPlugin extends JavaPlugin {
          this.warManager = new WarManager(this);
          this.treatyManager = new TreatyManager(this);
          this.guiManager = new GUIManager(this);
-         this.getCommand("nation").setExecutor(new NationCommand(this));
-         this.getCommand("alliance").setExecutor(new AllianceCommand(this));
-         this.getCommand("treaty").setExecutor(new TreatyCommand(this));
+         // 3つとも TabExecutor を実装しているのに setTabCompleter を呼んでおらず、
+         // タブ補完が一度も効いていなかった。setExecutor は補完側を登録しない。
+         this.registerCommand("nation", new NationCommand(this));
+         this.registerCommand("alliance", new AllianceCommand(this));
+         this.registerCommand("treaty", new TreatyCommand(this));
          this.getServer().getPluginManager().registerEvents(new TerritoryListener(this), this);
          this.getServer().getPluginManager().registerEvents(new ProtectionListener(this), this);
          this.getServer().getPluginManager().registerEvents(new CrimeListener(this), this);
@@ -66,8 +71,28 @@ public class NationPlugin extends JavaPlugin {
          this.getServer().getPluginManager().registerEvents(new GUIListener(this), this);
          this.getServer().getPluginManager().registerEvents(new NPCListener(this), this);
          this.getServer().getPluginManager().registerEvents(new ChatListener(this), this);
+         this.getServer().getPluginManager().registerEvents(new CoreBlockListener(this), this);
+         // 起動時点で読み込み済みのチャンクぶんを補う。以降は CoreBlockListener の ChunkLoadEvent が拾う。
+         this.nationManager.placeMissingCoreBlocks();
          this.getLogger().info("NationSystem enabled successfully with Dynamic Level Cap and Core Protection.");
       }
+   }
+
+   /**
+    * コマンドに実行部と補完部の両方を登録する。
+    *
+    * <p>{@code plugin.yml} に宣言が無いコマンドでは {@code getCommand} が null を返すので、
+    * その場で NPE にせず何が足りないかを残す。
+    */
+   private void registerCommand(String name, TabExecutor handler) {
+      PluginCommand command = this.getCommand(name);
+      if (command == null) {
+         this.getLogger().warning("コマンド /" + name + " が plugin.yml に宣言されていないため登録できませんでした。");
+         return;
+      }
+
+      command.setExecutor(handler);
+      command.setTabCompleter(handler);
    }
 
    @Override
