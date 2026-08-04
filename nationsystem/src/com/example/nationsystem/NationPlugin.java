@@ -49,7 +49,14 @@ public class NationPlugin extends JavaPlugin {
       } else {
          this.configManager = new ConfigManager(this);
          this.databaseManager = new DatabaseManager();
-         this.databaseManager.setup(this.getDataFolder().getAbsolutePath(), this.getLogger());
+         if (!this.databaseManager.setup(this.getDataFolder().getAbsolutePath(), this.getLogger(), this.getConfig())) {
+            // 保存先に繋がらないまま起動すると、遊べてしまうのに何も保存されない。
+            // 建国も領土も消えるので、起動を止めて気づかせる。
+            this.getLogger().severe("データベースに接続できませんでした。config.yml の database を確認してください。プラグインを停止します。");
+            this.getServer().getPluginManager().disablePlugin(this);
+            return;
+         }
+
          this.logManager = new LogManager(this);
          this.territoryManager = new TerritoryManager(this);
          this.nationManager = new NationManager(this);

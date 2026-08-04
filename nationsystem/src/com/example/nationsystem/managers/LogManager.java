@@ -21,7 +21,7 @@ public class LogManager {
    public void log(int nationId, String type, String content) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("INSERT INTO nation_logs (nation_id, log_type, content, timestamp) VALUES (?,?,?,?)");
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT INTO {nation_logs} (nation_id, log_type, content, `timestamp`) VALUES (?,?,?,?)"));
       ) {
          ps.setInt(1, nationId);
          ps.setString(2, type);
@@ -38,7 +38,7 @@ public class LogManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("SELECT * FROM nation_logs WHERE nation_id = ? ORDER BY id DESC LIMIT ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT * FROM {nation_logs} WHERE nation_id = ? ORDER BY id DESC LIMIT ?"));
       ) {
          ps.setInt(1, nationId);
          ps.setInt(2, limit);
@@ -62,5 +62,10 @@ public class LogManager {
       }
 
       return logs;
+   }
+
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{nations}</code> のように波括弧で書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
    }
 }

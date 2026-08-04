@@ -154,7 +154,7 @@ public class CrimeManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("UPDATE player_stats SET escape_count = 0, extra_bounty = 0 WHERE uuid = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET escape_count = 0, extra_bounty = 0 WHERE uuid = ?"));
       ) {
          ps.setString(1, uuid.toString());
          ps.executeUpdate();
@@ -209,7 +209,7 @@ public class CrimeManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          PreparedStatement ps = conn.prepareStatement(
-            "INSERT INTO player_stats (uuid, escape_count) VALUES (?, 1) ON CONFLICT(uuid) DO UPDATE SET escape_count = escape_count + 1"
+            this.sql("INSERT INTO {player_stats} (uuid, escape_count) VALUES (?, 1) ON CONFLICT(uuid) DO UPDATE SET escape_count = escape_count + 1")
          );
       ) {
          ps.setString(1, uuid.toString());
@@ -224,7 +224,7 @@ public class CrimeManager {
          int var5;
          try (
             Connection conn = this.plugin.getDatabaseManager().getConnection();
-            PreparedStatement ps = conn.prepareStatement("SELECT escape_count FROM player_stats WHERE uuid = ?");
+            PreparedStatement ps = conn.prepareStatement(this.sql("SELECT escape_count FROM {player_stats} WHERE uuid = ?"));
          ) {
             ps.setString(1, uuid.toString());
             ResultSet rs = ps.executeQuery();
@@ -248,7 +248,7 @@ public class CrimeManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("SELECT extra_bounty FROM player_stats WHERE uuid = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT extra_bounty FROM {player_stats} WHERE uuid = ?"));
       ) {
          ps.setString(1, uuid.toString());
          ResultSet rs = ps.executeQuery();
@@ -269,7 +269,7 @@ public class CrimeManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          PreparedStatement ps = conn.prepareStatement(
-            "INSERT INTO player_stats (uuid, extra_bounty) VALUES (?, ?) ON CONFLICT(uuid) DO UPDATE SET extra_bounty = extra_bounty + ?"
+            this.sql("INSERT INTO {player_stats} (uuid, extra_bounty) VALUES (?, ?) ON CONFLICT(uuid) DO UPDATE SET extra_bounty = extra_bounty + ?")
          );
       ) {
          ps.setString(1, uuid.toString());
@@ -283,5 +283,10 @@ public class CrimeManager {
 
    public boolean isCriminal(UUID uuid) {
       return this.criminalTimers.containsKey(uuid);
+   }
+
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{nations}</code> のように波括弧で書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
    }
 }

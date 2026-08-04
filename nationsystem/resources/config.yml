@@ -1,5 +1,34 @@
 # NationSystem 総合設定ファイル
 
+# ------------------------------------------------------------
+# 保存先
+# ------------------------------------------------------------
+# Velocity でサーバーを hub / main / sigen に分けると、sqlite のままでは
+# サーバーごとに国のデータが分裂する。3台で共有したいときだけ mysql にする。
+database:
+  # sqlite … plugins/NationSystem/database.db に保存する（既定・従来どおり）
+  # mysql  … 共有 MySQL に保存する。3台が同じ国・領土を見る
+  type: sqlite
+
+  mysql:
+    host: ''
+    port: 3306
+    database: ''
+    username: ''
+    password: ''
+
+    # 他プラグインとテーブル名がぶつからないようにする接頭辞。
+    # 例: nations → nation_nations
+    # 一度データを入れたあとに変えると、別のテーブルを見に行って空になる。
+    table-prefix: 'nation_'
+
+    # 起動時に、既存の database.db（SQLite）の中身を MySQL へ1回だけ移す。
+    # ・移行済みフラグは MySQL 側の <接頭辞>migration_state に入るので、
+    #   3台同時に起動しても移行は1台だけが行う
+    # ・database.db は読むだけで、消さない。type を sqlite に戻せば元のデータで動く
+    # ・途中で失敗したらフラグを消して終わるので、次の起動でやり直す
+    migrate-from-sqlite: true
+
 # 建国に関する設定
 nation:
   setup-cost: 10000.0

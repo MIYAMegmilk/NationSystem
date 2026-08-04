@@ -40,13 +40,13 @@ public class AllianceManager {
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          Statement stmt = conn.createStatement();
       ) {
-         ResultSet rs = stmt.executeQuery("SELECT * FROM alliances");
+         ResultSet rs = stmt.executeQuery(this.sql("SELECT * FROM {alliances}"));
 
          while (rs.next()) {
             this.allianceCache.put(rs.getInt("id"), new Alliance(rs.getInt("id"), rs.getString("name"), rs.getInt("leader_nation_id")));
          }
 
-         ResultSet rsMem = stmt.executeQuery("SELECT * FROM alliance_members");
+         ResultSet rsMem = stmt.executeQuery(this.sql("SELECT * FROM {alliance_members}"));
 
          while (rsMem.next()) {
             int nId = rsMem.getInt("nation_id");
@@ -76,7 +76,7 @@ public class AllianceManager {
       if (n != null) {
          try (
             Connection conn = this.plugin.getDatabaseManager().getConnection();
-            PreparedStatement ps = conn.prepareStatement("INSERT INTO alliances (name, leader_nation_id, created_at) VALUES (?,?,?)", 1);
+            PreparedStatement ps = conn.prepareStatement(this.sql("INSERT INTO {alliances} (name, leader_nation_id, created_at) VALUES (?,?,?)"), 1);
          ) {
             ps.setString(1, name);
             ps.setInt(2, n.getId());
@@ -146,12 +146,12 @@ public class AllianceManager {
          Alliance a = this.allianceCache.get(aId);
          if (a.getLeaderNationId() == n.getId()) {
             try (Connection conn = this.plugin.getDatabaseManager().getConnection()) {
-               try (PreparedStatement ps = conn.prepareStatement("DELETE FROM alliance_members WHERE alliance_id = ?")) {
+               try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {alliance_members} WHERE alliance_id = ?"))) {
                   ps.setInt(1, a.getId());
                   ps.executeUpdate();
                }
 
-               try (PreparedStatement ps = conn.prepareStatement("DELETE FROM alliances WHERE id = ?")) {
+               try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {alliances} WHERE id = ?"))) {
                   ps.setInt(1, a.getId());
                   ps.executeUpdate();
                }
@@ -168,7 +168,7 @@ public class AllianceManager {
          } else {
             try (
                Connection conn = this.plugin.getDatabaseManager().getConnection();
-               PreparedStatement ps = conn.prepareStatement("DELETE FROM alliance_members WHERE nation_id = ?");
+               PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {alliance_members} WHERE nation_id = ?"));
             ) {
                ps.setInt(1, n.getId());
                ps.executeUpdate();
@@ -202,7 +202,7 @@ public class AllianceManager {
    private void addNationToAllianceDB(int nid, int aid) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO alliance_members VALUES (?,?)");
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {alliance_members} VALUES (?,?)"));
       ) {
          ps.setInt(1, nid);
          ps.setInt(2, aid);
@@ -238,5 +238,10 @@ public class AllianceManager {
 
    public Map<UUID, Boolean> getAwaitingAllianceName() {
       return this.awaitingAllianceName;
+   }
+
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{nations}</code> のように波括弧で書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
    }
 }

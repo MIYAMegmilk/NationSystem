@@ -29,11 +29,16 @@ public class TerritoryManager {
       this.load();
    }
 
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{territory}</code> のように書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
+   }
+
    private void load() {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          Statement stmt = conn.createStatement();
-         ResultSet rs = stmt.executeQuery("SELECT world, chunk_x, chunk_z, nation_id FROM territory");
+         ResultSet rs = stmt.executeQuery(this.sql("SELECT world, chunk_x, chunk_z, nation_id FROM {territory}"));
       ) {
          while (rs.next()) {
             this.cache.put(key(rs.getString("world"), rs.getInt("chunk_x"), rs.getInt("chunk_z")), rs.getInt("nation_id"));
@@ -73,7 +78,7 @@ public class TerritoryManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO territory (world, chunk_x, chunk_z, nation_id) VALUES (?,?,?,?)");
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {territory} (world, chunk_x, chunk_z, nation_id) VALUES (?,?,?,?)"));
       ) {
          ps.setString(1, world);
          ps.setInt(2, cx);
@@ -105,7 +110,7 @@ public class TerritoryManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("DELETE FROM territory WHERE world = ? AND chunk_x = ? AND chunk_z = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {territory} WHERE world = ? AND chunk_x = ? AND chunk_z = ?"));
       ) {
          ps.setString(1, world);
          ps.setInt(2, cx);
@@ -137,7 +142,7 @@ public class TerritoryManager {
     * {@link #forgetTerritoryOf} でキャッシュを合わせること。
     */
    public void deleteTerritoryOf(Connection conn, int nationId) throws SQLException {
-      try (PreparedStatement ps = conn.prepareStatement("DELETE FROM territory WHERE nation_id = ?")) {
+      try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {territory} WHERE nation_id = ?"))) {
          ps.setInt(1, nationId);
          ps.executeUpdate();
       }

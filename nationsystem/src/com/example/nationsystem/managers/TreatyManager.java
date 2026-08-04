@@ -36,7 +36,7 @@ public class TreatyManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          Statement stmt = conn.createStatement();
-         ResultSet rs = stmt.executeQuery("SELECT * FROM pending_treaties");
+         ResultSet rs = stmt.executeQuery(this.sql("SELECT * FROM {pending_treaties}"));
       ) {
          while (rs.next()) {
             this.pendingWins.put(rs.getInt(1), rs.getInt(2));
@@ -56,7 +56,7 @@ public class TreatyManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("INSERT OR REPLACE INTO pending_treaties VALUES (?,?)");
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {pending_treaties} VALUES (?,?)"));
       ) {
          ps.setInt(1, w);
          ps.setInt(2, l);
@@ -221,7 +221,7 @@ public class TreatyManager {
    private void deleteWinDB(int id) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("DELETE FROM pending_treaties WHERE winner_id = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {pending_treaties} WHERE winner_id = ?"));
       ) {
          ps.setInt(1, id);
          ps.executeUpdate();
@@ -252,5 +252,10 @@ public class TreatyManager {
          this.winnerId = w;
          this.loserId = l;
       }
+   }
+
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{nations}</code> のように波括弧で書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
    }
 }

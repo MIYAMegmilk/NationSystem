@@ -79,7 +79,7 @@ public class NationManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          Statement stmt = conn.createStatement();
-         ResultSet rs = stmt.executeQuery("SELECT * FROM nations");
+         ResultSet rs = stmt.executeQuery(this.sql("SELECT * FROM {nations}"));
       ) {
          while (rs.next()) {
             Location loc = new Location(Bukkit.getWorld(rs.getString("core_world")), rs.getInt("core_x"), rs.getInt("core_y"), rs.getInt("core_z"));
@@ -127,7 +127,7 @@ public class NationManager {
          int var5;
          try (
             Connection conn = this.plugin.getDatabaseManager().getConnection();
-            PreparedStatement ps = conn.prepareStatement("SELECT nation_id FROM player_stats WHERE uuid = ?");
+            PreparedStatement ps = conn.prepareStatement(this.sql("SELECT nation_id FROM {player_stats} WHERE uuid = ?"));
          ) {
             ps.setString(1, u.toString());
             ResultSet rs = ps.executeQuery();
@@ -149,7 +149,7 @@ public class NationManager {
          int var5;
          try (
             Connection conn = this.plugin.getDatabaseManager().getConnection();
-            PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM player_stats WHERE nation_id = ?");
+            PreparedStatement ps = conn.prepareStatement(this.sql("SELECT COUNT(*) FROM {player_stats} WHERE nation_id = ?"));
          ) {
             ps.setInt(1, id);
             ResultSet rs = ps.executeQuery();
@@ -171,7 +171,7 @@ public class NationManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("SELECT uuid FROM player_stats WHERE nation_id = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT uuid FROM {player_stats} WHERE nation_id = ?"));
       ) {
          ps.setInt(1, id);
          ResultSet rs = ps.executeQuery();
@@ -191,7 +191,7 @@ public class NationManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("SELECT uuid, contribution FROM player_stats WHERE nation_id = ? ORDER BY contribution DESC LIMIT ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT uuid, contribution FROM {player_stats} WHERE nation_id = ? ORDER BY contribution DESC LIMIT ?"));
       ) {
          ps.setInt(1, nationId);
          ps.setInt(2, limit);
@@ -229,7 +229,7 @@ public class NationManager {
          boolean done = this.plugin.getDatabaseManager().inTransaction("国家「" + name + "」の建国", conn -> {
             try (
                PreparedStatement ps = conn.prepareStatement(
-                  "INSERT INTO nations (name, leader_uuid, created_at, core_world, core_x, core_y, core_z, parent_nation_id, balance, debt, war_wins, cap_warn_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                  this.sql("INSERT INTO {nations} (name, leader_uuid, created_at, core_world, core_x, core_y, core_z, parent_nation_id, balance, debt, war_wins, cap_warn_since) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
                   Statement.RETURN_GENERATED_KEYS
                );
             ) {
@@ -293,7 +293,7 @@ public class NationManager {
    private void setPlayerNation(Connection conn, UUID uuid, int nationId) throws SQLException {
       try (
          PreparedStatement ps = conn.prepareStatement(
-            "INSERT INTO player_stats (uuid, nation_id, contribution) VALUES (?, ?, 0) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0"
+            this.sql("INSERT INTO {player_stats} (uuid, nation_id, contribution) VALUES (?, ?, 0) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0")
          );
       ) {
          ps.setString(1, uuid.toString());
@@ -364,7 +364,7 @@ public class NationManager {
 
          try (
             Connection conn = this.plugin.getDatabaseManager().getConnection();
-            PreparedStatement ps = conn.prepareStatement("UPDATE nations SET war_wins = war_wins + 1 WHERE id = ?");
+            PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET war_wins = war_wins + 1 WHERE id = ?"));
          ) {
             ps.setInt(1, id);
             ps.executeUpdate();
@@ -418,7 +418,7 @@ public class NationManager {
 
             try (
                Connection conn = this.plugin.getDatabaseManager().getConnection();
-               PreparedStatement ps = conn.prepareStatement("UPDATE player_stats SET contribution = contribution + ? WHERE uuid = ?");
+               PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET contribution = contribution + ? WHERE uuid = ?"));
             ) {
                ps.setDouble(1, a * this.plugin.getConfigManager().contributionRatio);
                ps.setString(2, p.getUniqueId().toString());
@@ -501,7 +501,7 @@ public class NationManager {
 
                   try (
                      Connection conn = this.plugin.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement("UPDATE nations SET level = ? WHERE id = ?");
+                     PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET level = ? WHERE id = ?"));
                   ) {
                      ps.setInt(1, next);
                      ps.setInt(2, n.getId());
@@ -558,12 +558,12 @@ public class NationManager {
             // 「国は消えたが国民の所属と領土は残っている」状態ができるので、まとめて取り消せるようにする。
             List<UUID> formerMembers = this.getNationMembers(n.getId());
             boolean done = this.plugin.getDatabaseManager().inTransaction("国家 " + n.getId() + " の解散", conn -> {
-               try (PreparedStatement ps = conn.prepareStatement("DELETE FROM nations WHERE id = ?")) {
+               try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {nations} WHERE id = ?"))) {
                   ps.setInt(1, n.getId());
                   ps.executeUpdate();
                }
 
-               try (PreparedStatement ps = conn.prepareStatement("UPDATE player_stats SET nation_id = -1, contribution = 0 WHERE nation_id = ?")) {
+               try (PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0 WHERE nation_id = ?"))) {
                   ps.setInt(1, n.getId());
                   ps.executeUpdate();
                }
@@ -602,7 +602,7 @@ public class NationManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          PreparedStatement ps = conn.prepareStatement(
-            "UPDATE nations SET level = ?, balance = ?, debt = ?, parent_nation_id = ?, colonized_at = ?, immune_until = ?, cap_warn_since = ? WHERE id = ?"
+            this.sql("UPDATE {nations} SET level = ?, balance = ?, debt = ?, parent_nation_id = ?, colonized_at = ?, immune_until = ?, cap_warn_since = ? WHERE id = ?")
          );
       ) {
          ps.setInt(1, n.getLevel());
@@ -626,7 +626,7 @@ public class NationManager {
          if (n == null || !n.getLeaderUUID().equals(p.getUniqueId())) {
             try (
                Connection conn = this.plugin.getDatabaseManager().getConnection();
-               PreparedStatement ps = conn.prepareStatement("UPDATE player_stats SET nation_id = -1, contribution = 0 WHERE uuid = ?");
+               PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0 WHERE uuid = ?"));
             ) {
                ps.setString(1, p.getUniqueId().toString());
                ps.executeUpdate();
@@ -1023,7 +1023,7 @@ public class NationManager {
    private boolean saveNationCore(Nation n, Location dest) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement("UPDATE nations SET core_world = ?, core_x = ?, core_y = ?, core_z = ? WHERE id = ?");
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET core_world = ?, core_x = ?, core_y = ?, core_z = ? WHERE id = ?"));
       ) {
          ps.setString(1, dest.getWorld().getName());
          ps.setInt(2, dest.getBlockX());
@@ -1274,5 +1274,10 @@ public class NationManager {
    }
 
    public record Contributor(UUID uuid, double score) {
+   }
+
+   /** SQL を接続先の方言へ直す。テーブル名は <code>{nations}</code> のように波括弧で書く。 */
+   private String sql(String template) {
+      return this.plugin.getDatabaseManager().sql(template);
    }
 }
