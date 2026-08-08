@@ -86,11 +86,25 @@ public class TerritoryManager {
          return false;
       }
 
+      if (current != null) {
+         // 既に自国の領土。書き直すと source 列が既定の 'CLAIM' へ戻り、
+         // 戦利領土（SPOILS）が通常領土に化けるので、DB には触らない。
+         return true;
+      }
+
       this.cache.put(key, id);
+
+      // territory には主キー以外の列（source / war_id）が増えた。従来の INSERT OR REPLACE は
+      // MySQL で REPLACE INTO（= DELETE + INSERT）になり、追加列が既定値へ巻き戻る。
+      // nation_id だけを更新する upsert に変えるが、DatabaseManager.sql() は SET 句の
+      // excluded.列 / VALUES(列) を書き換えないので、ここは方言ごとに文を分ける。
+      String upsert = this.plugin.getDatabaseManager().isMysql()
+         ? "INSERT INTO {territory} (world, chunk_x, chunk_z, nation_id) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE nation_id = VALUES(nation_id)"
+         : "INSERT INTO {territory} (world, chunk_x, chunk_z, nation_id) VALUES (?,?,?,?) ON CONFLICT(world, chunk_x, chunk_z) DO UPDATE SET nation_id = excluded.nation_id";
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {territory} (world, chunk_x, chunk_z, nation_id) VALUES (?,?,?,?)"));
+         PreparedStatement ps = conn.prepareStatement(this.sql(upsert));
       ) {
          ps.setString(1, world);
          ps.setInt(2, cx);

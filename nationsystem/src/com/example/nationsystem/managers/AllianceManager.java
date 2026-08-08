@@ -202,7 +202,7 @@ public class AllianceManager {
    private void addNationToAllianceDB(int nid, int aid) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {alliance_members} VALUES (?,?)"));
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {alliance_members} (nation_id, alliance_id) VALUES (?,?)"));
       ) {
          ps.setInt(1, nid);
          ps.setInt(2, aid);

@@ -56,7 +56,7 @@ public class TreatyManager {
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
-         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {pending_treaties} VALUES (?,?)"));
+         PreparedStatement ps = conn.prepareStatement(this.sql("INSERT OR REPLACE INTO {pending_treaties} (winner_id, loser_id) VALUES (?,?)"));
       ) {
          ps.setInt(1, w);
          ps.setInt(2, l);

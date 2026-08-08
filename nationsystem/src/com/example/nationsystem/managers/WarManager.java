@@ -26,6 +26,7 @@ import org.bukkit.Location;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.FireworkEffect.Type;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
@@ -455,15 +456,39 @@ public class WarManager {
    }
 
    public void forceEndWar(Player admin, String name) {
-      this.plugin.getNationManager().getNationByName(name).ifPresent(n -> {
+      this.forceEndWar((CommandSender)admin, name);
+   }
+
+   /**
+    * 戦争を管理者権限で強制終了する。勝敗を付けず、講和にも進めない。
+    * コンソールからも叩けるように {@link CommandSender} で受ける。
+    */
+   public void forceEndWar(CommandSender sender, String name) {
+      this.plugin.getNationManager().getNationByName(name).ifPresentOrElse(n -> {
          War war = this.activeWars.get(n.getId());
-         if (war != null) {
-            this.cleanupAllCores();
-            this.hideBars(war);
-            this.activeWars.remove(war.getAttackerId());
-            this.activeWars.remove(war.getDefenderId());
+         if (war == null) {
+            sender.sendMessage(Component.text("その国は現在戦争していません。", NamedTextColor.RED));
+            return;
          }
-      });
+
+         // endWar と同じ後始末をたどる。以前は helpers の除去と ENDED 化が漏れていて、
+         // 援軍国が activeWars に残ったまま（幽霊参戦）、war 参照側の進行も止まらなかった。
+         war.setStatus(War.WarStatus.ENDED);
+         this.cleanupAllCores();
+         this.hideBars(war);
+         this.activeWars.remove(war.getAttackerId());
+         this.activeWars.remove(war.getDefenderId());
+
+         for (int helperId : war.getAttackerHelpers()) {
+            this.activeWars.remove(helperId);
+         }
+
+         for (int helperId : war.getDefenderHelpers()) {
+            this.activeWars.remove(helperId);
+         }
+
+         sender.sendMessage(Component.text("[戦争] " + n.getName() + " が参加していた戦争を強制終了しました。", NamedTextColor.YELLOW));
+      }, () -> sender.sendMessage(Component.text("国が見つかりません。", NamedTextColor.RED)));
    }
 
    public War getWarAsMember(int id) {

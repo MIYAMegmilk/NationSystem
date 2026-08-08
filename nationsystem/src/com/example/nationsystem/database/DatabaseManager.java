@@ -225,6 +225,21 @@ public class DatabaseManager {
          "CREATE TABLE IF NOT EXISTS {nation_logs} (id INTEGER PRIMARY KEY AUTOINCREMENT, nation_id INTEGER, log_type TEXT, content TEXT, timestamp TEXT)",
          "CREATE TABLE IF NOT EXISTS {migration_state} (migration_key TEXT PRIMARY KEY, done INTEGER DEFAULT 0, note TEXT)",
          "CREATE TABLE IF NOT EXISTS {nation_roles} (id INTEGER PRIMARY KEY AUTOINCREMENT, nation_id INTEGER, name TEXT, priority INTEGER DEFAULT 0, perms INTEGER DEFAULT 0, created_at TEXT)",
+         // ---- 戦争システム再設計（1.5）。状態の正は DB に置き、3台は version 列のポーリングで追従する ----
+         // 状態機械の正。ルールは宣戦時のスナップショットで、途中の config 変更に影響されない
+         "CREATE TABLE IF NOT EXISTS {wars} (id INTEGER PRIMARY KEY AUTOINCREMENT, attacker_id INTEGER NOT NULL, defender_id INTEGER NOT NULL, status TEXT, victory TEXT, protection_off INTEGER DEFAULT 0, looting_allowed INTEGER DEFAULT 0, max_combatants INTEGER DEFAULT 0, scheduled_start TEXT, reparation_cap INTEGER DEFAULT 0, practice_mode INTEGER DEFAULT 0, attacker_core_hits INTEGER DEFAULT 0, defender_core_hits INTEGER DEFAULT 0, core_max_hits INTEGER DEFAULT 0, attacker_core_uuid TEXT, defender_core_uuid TEXT, noshow_count INTEGER DEFAULT 0, winner_id INTEGER, declared_at TEXT, started_at TEXT, ended_at TEXT, version INTEGER DEFAULT 0)",
+         // active_lock は参戦中だけ nation_id が入り、終戦で NULL に戻す。
+         // UNIQUE は NULL の重複を許すので、「1国が同時に参加できる戦争は1つ」を DB が保証する
+         "CREATE TABLE IF NOT EXISTS {war_participants} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL, nation_id INTEGER NOT NULL, side TEXT, is_helper INTEGER DEFAULT 0, active_lock INTEGER, UNIQUE(war_id, nation_id), UNIQUE(active_lock))",
+         // 承諾待ちの宣戦（ルール込み）。casus_belli_id が入っていれば事由による一方的宣戦
+         "CREATE TABLE IF NOT EXISTS {war_proposals} (id INTEGER PRIMARY KEY AUTOINCREMENT, attacker_id INTEGER NOT NULL, defender_id INTEGER NOT NULL, victory TEXT, protection_off INTEGER DEFAULT 0, looting_allowed INTEGER DEFAULT 0, max_combatants INTEGER DEFAULT 0, scheduled_start TEXT, reparation_cap INTEGER DEFAULT 0, practice_mode INTEGER DEFAULT 0, casus_belli_id INTEGER, status TEXT DEFAULT 'PENDING', created_at TEXT, expires_at TEXT)",
+         // 開戦事由。PK 1件 = 1事由、使ったら consumed_war_id が入る
+         "CREATE TABLE IF NOT EXISTS {casus_belli} (id INTEGER PRIMARY KEY AUTOINCREMENT, holder_nation_id INTEGER NOT NULL, target_nation_id INTEGER NOT NULL, type TEXT, killer_uuid TEXT, victim_uuid TEXT, created_at TEXT, expires_at TEXT, consumed_war_id INTEGER)",
+         // 占領の旗。raising_lock は進行中だけ 1、撤去・完了で NULL。
+         // UNIQUE に raising_lock を含めることで「同じチャンクに進行中の旗は1本」を DB が保証する
+         "CREATE TABLE IF NOT EXISTS {war_flags} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL, world TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_z INTEGER NOT NULL, placed_by TEXT, hits INTEGER DEFAULT 0, progress_seconds INTEGER DEFAULT 0, status TEXT DEFAULT 'RAISING', raising_lock INTEGER, placed_at TEXT, ended_at TEXT, UNIQUE(war_id, world, chunk_x, chunk_z, raising_lock))",
+         // 全遷移の監査・巻き戻し用。server はどの台（main / sigen / hub）で起きたか
+         "CREATE TABLE IF NOT EXISTS {war_events} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER, server TEXT, event_type TEXT, actor_uuid TEXT, detail TEXT, created_at TEXT)",
       };
    }
 
@@ -293,6 +308,64 @@ public class DatabaseManager {
             + "perms BIGINT DEFAULT 0, created_at VARCHAR(32),"
             + "PRIMARY KEY (id), KEY idx_nation_roles_nation (nation_id)"
             + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         // ---- 戦争システム再設計（1.5）。列の意味は SQLite 版のコメントを参照 ----
+         "CREATE TABLE IF NOT EXISTS {wars} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "attacker_id INT NOT NULL, defender_id INT NOT NULL,"
+            + "status VARCHAR(16), victory VARCHAR(16),"
+            + "protection_off TINYINT DEFAULT 0, looting_allowed TINYINT DEFAULT 0,"
+            + "max_combatants INT DEFAULT 0, scheduled_start VARCHAR(32),"
+            + "reparation_cap BIGINT DEFAULT 0, practice_mode TINYINT DEFAULT 0,"
+            + "attacker_core_hits INT DEFAULT 0, defender_core_hits INT DEFAULT 0, core_max_hits INT DEFAULT 0,"
+            + "attacker_core_uuid VARCHAR(36), defender_core_uuid VARCHAR(36),"
+            + "noshow_count INT DEFAULT 0, winner_id INT,"
+            + "declared_at VARCHAR(32), started_at VARCHAR(32), ended_at VARCHAR(32),"
+            + "version INT DEFAULT 0,"
+            + "PRIMARY KEY (id), KEY idx_wars_status (status)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         // MySQL でも UNIQUE 索引は NULL の重複を許す（2026-08-08 に開発機 MariaDB 11.8 で実測。
+         // 本番 MySQL 8.4 も同仕様）。active_lock が NULL の行（終戦済み）は何行あってもよい
+         "CREATE TABLE IF NOT EXISTS {war_participants} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "war_id INT NOT NULL, nation_id INT NOT NULL,"
+            + "side VARCHAR(16), is_helper TINYINT DEFAULT 0, active_lock INT,"
+            + "PRIMARY KEY (id),"
+            + "UNIQUE KEY uk_wp_war_nation (war_id, nation_id),"
+            + "UNIQUE KEY uk_wp_active (active_lock)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {war_proposals} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "attacker_id INT NOT NULL, defender_id INT NOT NULL,"
+            + "victory VARCHAR(16),"
+            + "protection_off TINYINT DEFAULT 0, looting_allowed TINYINT DEFAULT 0,"
+            + "max_combatants INT DEFAULT 0, scheduled_start VARCHAR(32),"
+            + "reparation_cap BIGINT DEFAULT 0, practice_mode TINYINT DEFAULT 0,"
+            + "casus_belli_id INT, status VARCHAR(16) DEFAULT 'PENDING',"
+            + "created_at VARCHAR(32), expires_at VARCHAR(32),"
+            + "PRIMARY KEY (id), KEY idx_wprop_defender (defender_id, status)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {casus_belli} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "holder_nation_id INT NOT NULL, target_nation_id INT NOT NULL,"
+            + "type VARCHAR(8), killer_uuid VARCHAR(36), victim_uuid VARCHAR(36),"
+            + "created_at VARCHAR(32), expires_at VARCHAR(32), consumed_war_id INT,"
+            + "PRIMARY KEY (id), KEY idx_cb_pair (holder_nation_id, target_nation_id)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {war_flags} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "war_id INT NOT NULL, world VARCHAR(64) NOT NULL, chunk_x INT NOT NULL, chunk_z INT NOT NULL,"
+            + "placed_by VARCHAR(36), hits INT DEFAULT 0, progress_seconds INT DEFAULT 0,"
+            + "status VARCHAR(16) DEFAULT 'RAISING', raising_lock TINYINT,"
+            + "placed_at VARCHAR(32), ended_at VARCHAR(32),"
+            + "PRIMARY KEY (id),"
+            + "UNIQUE KEY uk_wf_raising (war_id, world, chunk_x, chunk_z, raising_lock)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {war_events} ("
+            + "id BIGINT NOT NULL AUTO_INCREMENT,"
+            + "war_id INT, server VARCHAR(16), event_type VARCHAR(32),"
+            + "actor_uuid VARCHAR(36), detail TEXT, created_at VARCHAR(32),"
+            + "PRIMARY KEY (id), KEY idx_war_events_war (war_id, id)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
       };
    }
 
@@ -313,6 +386,10 @@ public class DatabaseManager {
          this.addColumnIfMissing(stmt, "nations", "cap_warn_since TEXT");
          // 国家ロール（1.3）。3台が同時に起動しても、遅れた側は duplicate column で握り潰されるだけなので安全。
          this.addColumnIfMissing(stmt, "player_stats", "role_id INTEGER DEFAULT -1");
+         // 戦争システム再設計（1.5 phase 0）。占領で得た土地（SPOILS）を通常の領有（CLAIM）と
+         // 区別する。SPOILS は領土上限の別枠で数え、unclaim すると権利ごと消える。
+         this.addColumnIfMissing(stmt, "territory", "source VARCHAR(16) DEFAULT 'CLAIM'");
+         this.addColumnIfMissing(stmt, "territory", "war_id INTEGER");
       } catch (SQLException e) {
          this.warn("スキーマの更新に失敗しました", e);
       }
@@ -356,8 +433,13 @@ public class DatabaseManager {
     *
     * <p>MySQL の {@code ON DUPLICATE KEY UPDATE} は「どれかの一意キーが衝突したら」で、
     * SQLite の {@code ON CONFLICT(列)} のように衝突対象の列を指定できない。
-    * この差が問題になるのは1つの表に複数の一意キーがある場合だが、
-    * ここで使っている表はどれも主キーしか一意キーを持たないので同じ意味になる。
+    * <b>nations / alliances は主キーのほかに name の一意キーも持つ</b>ので、
+    * これらの表への upsert はこの書き換えに乗せないこと（どちらのキーで衝突したか
+    * 区別できず、意図しない行を上書きし得る）。
+    *
+    * <p>また、SET 句の中身（SQLite の {@code excluded.列} など）は書き換えない。
+    * 更新値に「挿入しようとした行の値」を使う upsert は、{@link #isMysql()} で
+    * 方言ごとに文を分けること（TerritoryManager.claimChunk が前例）。
     */
    public String sql(String template) {
       String cached = this.sqlCache.get(template);
