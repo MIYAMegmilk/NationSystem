@@ -405,6 +405,9 @@ public class DatabaseManager {
          // 区別する。SPOILS は領土上限の別枠で数え、unclaim すると権利ごと消える。
          this.addColumnIfMissing(stmt, "territory", "source VARCHAR(16) DEFAULT 'CLAIM'");
          this.addColumnIfMissing(stmt, "territory", "war_id INTEGER");
+         // 占領旗の発光マーカー（1.5.1）。旗ブロック位置に出す BlockDisplay の UUID。
+         // ワールドを持つサーバーだけが書き、再起動リカバリで古い個体の削除に使う。
+         this.addColumnIfMissing(stmt, "war_flags", "marker_uuid VARCHAR(36)");
       } catch (SQLException e) {
          this.warn("スキーマの更新に失敗しました", e);
       }

@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,15 +23,25 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.Color;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
+import org.bukkit.entity.BlockDisplay;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Transformation;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 /**
  * 領土占領（旗）の進行を管理する（確定版 §4、第2波ユニット D）。
@@ -71,12 +82,31 @@ public class OccupationManager {
    private final Set<Integer> flagOpInFlight = ConcurrentHashMap.newKeySet();
    /** 占領目標到達を放送済みの戦争 ID（多重放送の抑止。決着自体は WarManager 側で排他される）。 */
    private final Set<Integer> completeAnnounced = ConcurrentHashMap.newKeySet();
-   /** 1秒周期タスク。進行中の旗がある時だけ回す。 */
-   private BukkitTask task;
+   /** 旗の発光マーカー（BlockDisplay）。旗 ID → マーカーの UUID。ワールドを持つこのサーバーのみ。 */
+   private final Map<Integer, UUID> markerUuids = new ConcurrentHashMap<>();
+   /** マーカー個体の識別タグ（PDC）。{@code {war_flags}.marker_uuid} 列とあわせて二段構えで迷子を掃除する。 */
+   private final NamespacedKey markerKey;
+   /**
+    * 旗ごとの前回加算時刻（{@link System#nanoTime}）。旗 ID → 前回加算のナノ秒。
+    *
+    * <p>タイマーは tick 基準（20 tick 周期）なので、{@code /tick rate} でサーバー tick を
+    * 速められると tick() の実行間隔が実時間で縮み、+1/秒 のはずの進行が加速してしまう
+    * （実戦テストで rate 1000 中に約35倍速を実測）。加算・逆戻りの直前にこの実時間を見て、
+    * 前回から {@link #ADVANCE_MIN_INTERVAL_NANOS} 未満なら書かないことで、進行を実時間の
+    * 毎秒1回に固定する。
+    */
+   private final Map<Integer, Long> lastAdvanceNanos = new ConcurrentHashMap<>();
+   /** 1秒周期タスク。進行中の旗がある時だけ回す。生成・破棄は {@link #startTaskIfNeeded} と tick() のみ。 */
+   private BukkitRunnable task;
+
+   /** 進行 UPDATE の最短間隔（実時間）。tick のわずかな揺らぎで1秒に2回入らないよう 950ms。 */
+   private static final long ADVANCE_MIN_INTERVAL_NANOS = 950L * 1000L * 1000L;
 
    public OccupationManager(NationPlugin plugin) {
       this.plugin = plugin;
+      this.markerKey = new NamespacedKey(plugin, "war_flag_marker");
       this.loadActiveFlags();
+      this.sweepOrphanMarkers();
       plugin.getWarManager().registerWarEndHook(this::onWarEnd);
       this.startTaskIfNeeded();
    }
@@ -199,6 +229,7 @@ public class OccupationManager {
       flag.setBlockLocation(block.getLocation());
       this.activeFlags.put(flagId, flag);
       this.flagWars.put(war.getId(), war);
+      this.ensureMarkerAlive(flag);
       this.startTaskIfNeeded();
 
       this.logEvent(
@@ -335,17 +366,42 @@ public class OccupationManager {
    // 進行（1秒周期。進行中の旗がある時だけ回す）
    // ==================================================================
 
-   private void startTaskIfNeeded() {
-      if (this.task == null && !this.activeFlags.isEmpty()) {
-         this.task = Bukkit.getScheduler().runTaskTimer(this.plugin, this::tick, 20L, 20L);
+   /**
+    * 周期タスクを起こす（無ければ）。
+    *
+    * <p>タイマーは<b>常に1本</b>を保証する。生成はメインスレッド限定（別スレッドから
+    * 呼ばれたらメインへ回送）＋ synchronized で守り、停止は tick() が「自分自身」を
+    * cancel する（{@link BukkitRunnable#cancel}）。フィールド経由の cancel だと、
+    * 万一フィールドが差し替わっていた場合に古いタイマーを誰も止められなくなるため。
+    */
+   private synchronized void startTaskIfNeeded() {
+      if (this.task != null || this.activeFlags.isEmpty()) {
+         return;
       }
+
+      if (!Bukkit.isPrimaryThread()) {
+         Bukkit.getScheduler().runTask(this.plugin, this::startTaskIfNeeded);
+         return;
+      }
+
+      BukkitRunnable runnable = new BukkitRunnable() {
+         @Override
+         public void run() {
+            OccupationManager.this.tick(this);
+         }
+      };
+      this.task = runnable;
+      runnable.runTaskTimer(this.plugin, 20L, 20L);
    }
 
-   private void tick() {
+   private void tick(BukkitRunnable self) {
       if (this.activeFlags.isEmpty()) {
-         if (this.task != null) {
-            this.task.cancel();
-            this.task = null;
+         // 自分自身を止める。フィールドが自分なら空にして、次の設置で作り直させる
+         self.cancel();
+         synchronized (this) {
+            if (this.task == self) {
+               this.task = null;
+            }
          }
 
          return;
@@ -376,6 +432,7 @@ public class OccupationManager {
             continue;
          }
 
+         this.ensureMarkerAlive(flag);
          Location flagLoc = flag.getBlockLocation();
          boolean attackerPresent = false;
          boolean defenderPresent = false;
@@ -462,16 +519,29 @@ public class OccupationManager {
       }
    }
 
-   /** 進行の相対 UPDATE を1旗ぶん投げる（非同期）。同じ旗へは同時に1本だけ。 */
+   /**
+    * 進行の相対 UPDATE を1旗ぶん投げる（非同期）。同じ旗へは同時に1本だけ。
+    *
+    * <p>加算（+1）も逆戻り（decay）も<b>実時間で毎秒1回まで</b>。タイマーは tick 基準なので、
+    * {@code /tick rate} で tick が加速しても進行速度が変わらないよう、ここで実時間を見て絞る。
+    */
    private void advanceFlag(WarFlag flag, War war, int cap, boolean raiserPresent, boolean opponentPresent) {
       if (!raiserPresent && (!opponentPresent || flag.getProgressSeconds() <= 0)) {
          return;
       }
 
       final int flagId = flag.getId();
+      final long now = System.nanoTime();
+      Long last = this.lastAdvanceNanos.get(flagId);
+      if (last != null && now - last < ADVANCE_MIN_INTERVAL_NANOS) {
+         return;
+      }
+
       if (!this.flagOpInFlight.add(flagId)) {
          return;
       }
+
+      this.lastAdvanceNanos.put(flagId, now);
 
       final int decay = this.decayPerSecond();
       Bukkit.getScheduler().runTaskAsynchronously(this.plugin, () -> {
@@ -527,6 +597,8 @@ public class OccupationManager {
       Bukkit.getScheduler().runTask(this.plugin, () -> {
          flag.setStatus(flag.isRecapture() ? WarFlag.FlagStatus.RECAPTURED : WarFlag.FlagStatus.CAPTURED);
          this.activeFlags.remove(flag.getId());
+         this.lastAdvanceNanos.remove(flag.getId());
+         this.removeMarker(flag.getId());
          this.logEvent(
             flag.getWarId(),
             flag.isRecapture() ? "FLAG_RECAPTURE" : "FLAG_CAPTURE",
@@ -620,6 +692,15 @@ public class OccupationManager {
       this.flagWars.remove(warId);
       this.requiredByWar.remove(warId);
       this.completeAnnounced.remove(warId);
+
+      // マーカーはこの一括クローズで畳む旗の分も先に消す（孤児を残さない）
+      for (WarFlag flag : this.activeFlags.values()) {
+         if (flag.getWarId() == warId) {
+            this.removeMarker(flag.getId());
+            this.lastAdvanceNanos.remove(flag.getId());
+         }
+      }
+
       this.activeFlags.values().removeIf(flag -> flag.getWarId() == warId);
 
       // 進行中の旗を畳む。全サーバーが同じ UPDATE を打つが冪等なので問題ない
@@ -686,13 +767,14 @@ public class OccupationManager {
     */
    private void loadActiveFlags() {
       List<WarFlag> loaded = new ArrayList<>();
-      List<Integer> orphans = new ArrayList<>();
+      // 畳む旗。旗 ID → マーカー UUID（無ければ null）。マーカーの個体も一緒に片付ける
+      Map<Integer, String> orphans = new LinkedHashMap<>();
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          PreparedStatement ps = conn.prepareStatement(
             this.sql(
-               "SELECT f.id, f.war_id, f.world, f.chunk_x, f.chunk_z, f.placed_by, f.progress_seconds, f.status, w.attacker_id, w.status AS war_status"
+               "SELECT f.id, f.war_id, f.world, f.chunk_x, f.chunk_z, f.placed_by, f.progress_seconds, f.status, f.marker_uuid, w.attacker_id, w.status AS war_status"
                   + " FROM {war_flags} f JOIN {wars} w ON w.id = f.war_id WHERE f.raising_lock = 1"
             )
          );
@@ -708,14 +790,14 @@ public class OccupationManager {
 
             int flagId = rs.getInt("id");
             if (!"ACTIVE".equals(rs.getString("war_status"))) {
-               orphans.add(flagId);
+               orphans.put(flagId, rs.getString("marker_uuid"));
                continue;
             }
 
             War war = this.plugin.getWarManager().getWarAsMember(rs.getInt("attacker_id"));
             int warId = rs.getInt("war_id");
             if (war == null || war.getId() != warId) {
-               orphans.add(flagId);
+               orphans.put(flagId, rs.getString("marker_uuid"));
                continue;
             }
 
@@ -732,6 +814,16 @@ public class OccupationManager {
             flag.setProgressSeconds(rs.getInt("progress_seconds"));
             loaded.add(flag);
             this.flagWars.put(warId, war);
+
+            // 前プロセスのマーカー UUID。tick が旗ブロックを見つけ次第、古い個体を消して作り直す
+            String markerText = rs.getString("marker_uuid");
+            if (markerText != null) {
+               try {
+                  this.markerUuids.put(flagId, UUID.fromString(markerText));
+               } catch (IllegalArgumentException ignored) {
+                  // 壊れた値。作り直すだけなので無視してよい
+               }
+            }
          }
       } catch (SQLException e) {
          this.plugin.getLogger().severe("旗の読み込みに失敗しました。進行中の占領は再設置が必要になる場合があります: " + e.getMessage());
@@ -742,15 +834,154 @@ public class OccupationManager {
          this.activeFlags.put(flag.getId(), flag);
       }
 
-      for (int flagId : orphans) {
+      for (Map.Entry<Integer, String> orphan : orphans.entrySet()) {
          this.executeUpdate(
-            "UPDATE {war_flags} SET status = 'BROKEN', raising_lock = NULL, ended_at = ? WHERE id = ? AND raising_lock = 1",
-            LocalDateTime.now().toString(), flagId
+            "UPDATE {war_flags} SET status = 'BROKEN', raising_lock = NULL, marker_uuid = NULL, ended_at = ? WHERE id = ? AND raising_lock = 1",
+            LocalDateTime.now().toString(), orphan.getKey()
          );
+
+         // 死んだ旗のマーカーが読み込み済みチャンクに居れば消す（残りは sweepOrphanMarkers が拾う）
+         if (orphan.getValue() != null) {
+            try {
+               Entity e = Bukkit.getEntity(UUID.fromString(orphan.getValue()));
+               if (e != null) {
+                  e.remove();
+               }
+            } catch (IllegalArgumentException ignored) {
+               // 壊れた値。実体の掃除は sweepOrphanMarkers に任せる
+            }
+         }
       }
 
       if (!loaded.isEmpty()) {
          this.plugin.getLogger().info("進行中の旗を " + loaded.size() + " 本読み戻しました。");
+      }
+   }
+
+   // ==================================================================
+   // 発光マーカー（BlockDisplay）。壁越し・遠距離でも旗の位置が輪郭で分かる
+   // ==================================================================
+
+   /** マーカーの表示倍率。ブロックよりひと回り大きくして輪郭を見やすくする。 */
+   private static final float MARKER_SCALE = 1.2F;
+
+   /**
+    * 旗のマーカーが生きているか確かめ、居なければ作り直す。
+    *
+    * <p>マーカーは {@code setPersistent(false)} なのでディスクに保存されず、
+    * 再起動・チャンク破棄で勝手に消える（＝孤児が再起動をまたいで残らない）。
+    * 消えた分はここで作り直す。旗ブロックの位置が確定している時
+    * （設置直後と、tick の ensureFlagBlock 通過後）だけ呼ぶこと。
+    */
+   private void ensureMarkerAlive(WarFlag flag) {
+      if (!this.glowMarkerEnabled()) {
+         return;
+      }
+
+      UUID uuid = this.markerUuids.get(flag.getId());
+      if (uuid != null) {
+         Entity e = Bukkit.getEntity(uuid);
+         if (e != null && e.isValid()) {
+            return;
+         }
+      }
+
+      this.spawnMarker(flag);
+   }
+
+   /**
+    * マーカーをスポーンし、UUID を {@code {war_flags}.marker_uuid} へ書く。
+    * 攻撃側の旗は赤、奪還の旗は青の輪郭。BlockDisplay なので当たり判定は無い。
+    *
+    * <p>バナーはブロックエンティティで、BlockDisplay に渡してもモデルが描画されない
+    * （＝発光の輪郭も出ない）ため、表示ブロックは陣営色の色付きガラスにしている。
+    */
+   private void spawnMarker(WarFlag flag) {
+      Location base = flag.getBlockLocation();
+      if (base == null || base.getWorld() == null) {
+         return;
+      }
+
+      // 古い個体（/reload 前の個体・再起動前の UUID）を先に消す
+      UUID old = this.markerUuids.remove(flag.getId());
+      if (old != null) {
+         Entity e = Bukkit.getEntity(old);
+         if (e != null) {
+            e.remove();
+         }
+      }
+
+      // 同チャンクに残ったタグ付きの迷子も掃除する。進行中の旗は1チャンク1本なので、
+      // このチャンクのタグ付き個体はすべてこの旗の残骸（コア ArmorStand と同じ二段構え）
+      for (Entity e : base.getChunk().getEntities()) {
+         if (e instanceof BlockDisplay && e.getPersistentDataContainer().has(this.markerKey)) {
+            e.remove();
+         }
+      }
+
+      // ブロック原点に置き、拡大した分の半分だけ引き戻して中心を旗ブロックに合わせる
+      final float offset = -(MARKER_SCALE - 1.0F) / 2.0F;
+      final Material glass = flag.isRecapture() ? Material.BLUE_STAINED_GLASS : Material.RED_STAINED_GLASS;
+      final Color outline = flag.isRecapture() ? Color.BLUE : Color.RED;
+      BlockDisplay marker = base.getWorld().spawn(base.getBlock().getLocation(), BlockDisplay.class, d -> {
+         d.setBlock(glass.createBlockData());
+         d.setGlowing(true);
+         d.setGlowColorOverride(outline);
+         d.setTransformation(
+            new Transformation(
+               new Vector3f(offset, offset, offset), new Quaternionf(), new Vector3f(MARKER_SCALE, MARKER_SCALE, MARKER_SCALE), new Quaternionf()
+            )
+         );
+         d.setBrightness(new Display.Brightness(15, 15)); // 夜・屋内でも見えるよう常時最大光量
+         d.setViewRange(2.0F); // 既定（1.0 ≒ 64ブロック）の2倍まで描画
+         d.setPersistent(false); // ディスクに保存しない。孤児対策の一段目
+         d.getPersistentDataContainer().set(this.markerKey, PersistentDataType.INTEGER, flag.getId());
+      });
+      this.markerUuids.put(flag.getId(), marker.getUniqueId());
+
+      final int flagId = flag.getId();
+      final String uuidText = marker.getUniqueId().toString();
+      Bukkit.getScheduler()
+         .runTaskAsynchronously(this.plugin, () -> this.executeUpdate("UPDATE {war_flags} SET marker_uuid = ? WHERE id = ?", uuidText, flagId));
+   }
+
+   /** マーカーを消し、UUID 列を空へ戻す。旗の終端（BROKEN / CAPTURED / RECAPTURED / 終戦）で呼ぶ。 */
+   private void removeMarker(int flagId) {
+      UUID uuid = this.markerUuids.remove(flagId);
+      if (uuid == null) {
+         return;
+      }
+
+      Entity e = Bukkit.getEntity(uuid);
+      if (e != null) {
+         e.remove();
+      }
+
+      Bukkit.getScheduler()
+         .runTaskAsynchronously(this.plugin, () -> this.executeUpdate("UPDATE {war_flags} SET marker_uuid = NULL WHERE id = ?", flagId));
+   }
+
+   /**
+    * ワールドに残っているタグ付きマーカーを全部消す（起動・/reload 直後の掃除）。
+    *
+    * <p>マーカーは保存されないので通常は何も居ないが、/reload や plugman では
+    * エンティティが生き残る。生きている旗の分は直後の tick が作り直すので、
+    * 区別せずまとめて消してよい。
+    */
+   private void sweepOrphanMarkers() {
+      int removed = 0;
+
+      for (World world : Bukkit.getWorlds()) {
+         for (BlockDisplay d : world.getEntitiesByClass(BlockDisplay.class)) {
+            if (d.getPersistentDataContainer().has(this.markerKey)) {
+               d.remove();
+               removed++;
+            }
+         }
+      }
+
+      if (removed > 0) {
+         this.plugin.getLogger().info("旗マーカーの残骸を " + removed + " 体掃除しました。");
       }
    }
 
@@ -760,6 +991,9 @@ public class OccupationManager {
 
    /** 旗を終端状態にする。影響行数=1 を勝ち取ったときだけキャッシュから外して true。 */
    private boolean markFlagEnded(WarFlag flag, WarFlag.FlagStatus status) {
+      // 遷移を勝ち取れなくても、マーカーの実体はワールドを持つこのサーバーにしか居ないので必ず消す
+      this.removeMarker(flag.getId());
+      this.lastAdvanceNanos.remove(flag.getId());
       int rows = this.executeUpdate(
          "UPDATE {war_flags} SET status = '" + status.name() + "', raising_lock = NULL, ended_at = ? WHERE id = ? AND raising_lock = 1",
          LocalDateTime.now().toString(), flag.getId()
@@ -954,6 +1188,10 @@ public class OccupationManager {
 
    private int decayPerSecond() {
       return Math.max(1, this.plugin.getConfig().getInt("war.flag.decay-per-second", 2));
+   }
+
+   private boolean glowMarkerEnabled() {
+      return this.plugin.getConfig().getBoolean("war.flag.glow", true);
    }
 
    private double requiredRatio() {

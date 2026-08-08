@@ -134,6 +134,9 @@ war:
     surface-range: 10
     # 攻側不在かつ防側在圏のとき、進行が毎秒戻る量（進行は毎秒 +1 固定）
     decay-per-second: 2
+    # 進行中の旗に発光マーカー（BlockDisplay）を出す。壁越し・遠距離でも輪郭で位置が分かる。
+    # 攻撃側の旗は赤、奪還の旗は青。false にすると一切出さない
+    glow: true
 
   # 占領（勝利条件 OCCUPATION）
   # 占領勝利ライン = clamp(ceil(防衛側の領土数 × required-ratio), required-min, required-max)
