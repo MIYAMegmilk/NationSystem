@@ -8,7 +8,6 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -66,19 +65,22 @@ public class ChatListener implements Listener {
                .runTask(
                   this.plugin,
                   () -> {
-                     boolean success = this.plugin.getNationManager().createNation(player, message, loc);
-                     if (success) {
-                        for (int i = 0; i < player.getInventory().getSize(); i++) {
-                           ItemStack item = player.getInventory().getItem(i);
-                           if (item != null
-                              && item.getType() == Material.BEACON
-                              && item.hasItemMeta()
-                              && item.getItemMeta().hasCustomModelData()
-                              && item.getItemMeta().getCustomModelData() == 1001) {
-                              item.setAmount(item.getAmount() - 1);
-                              player.getInventory().setItem(i, item);
-                              break;
-                           }
+                     // 設置は取り消されているので、建国が成立した時点で手持ちから1個引く。
+                     // 引く先が無いまま建国させると、GUIを出したあとビーコンをチェストへ隠すだけで
+                     // 無料建国＋ビーコン温存ができてしまうため、先に持っているかを確かめる。
+                     // ここは同一 tick 内なので、確認と消費の間に割り込む余地はない。
+                     if (this.findFoundingBeaconSlot(player) == -1) {
+                        player.sendMessage(Component.text("建国用ビーコンを持っていないため建国できません。", NamedTextColor.RED));
+                        return;
+                     }
+
+                     if (this.plugin.getNationManager().createNation(player, message, loc)) {
+                        // 建国処理でインベントリの中身が動いていることがあるので、消費の直前に取り直す
+                        int consumeSlot = this.findFoundingBeaconSlot(player);
+                        if (consumeSlot != -1) {
+                           ItemStack item = player.getInventory().getItem(consumeSlot);
+                           item.setAmount(item.getAmount() - 1);
+                           player.getInventory().setItem(consumeSlot, item);
                         }
                      }
                   }
@@ -131,5 +133,16 @@ public class ChatListener implements Listener {
             }
          }
       }
+   }
+
+   /** 建国用ビーコンが入っているスロット番号。持っていなければ -1。 */
+   private int findFoundingBeaconSlot(Player player) {
+      for (int i = 0; i < player.getInventory().getSize(); i++) {
+         if (this.plugin.getGuiManager().isFoundingBeacon(player.getInventory().getItem(i))) {
+            return i;
+         }
+      }
+
+      return -1;
    }
 }

@@ -1,11 +1,17 @@
 package com.example.nationsystem.managers;
 
 import com.example.nationsystem.NationPlugin;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 
 public class ConfigManager {
    public final NationPlugin plugin;
@@ -26,8 +32,12 @@ public class ConfigManager {
    public Material coreBlockType;
    /** コア（nexus）の移設1回あたりに国庫から引く金額。 */
    public double nexusMoveCost;
+   /** {@code /nation home} の詠唱時間（秒）。この間に動くかダメージを受けると中断する。 */
+   public int homeWarmupSeconds;
    /** true にすると、その国の国民が着火したTNTだけ領土内のブロックを壊せる。false なら国民でも壊せない。 */
    public boolean allowCitizenTnt;
+   /** true にすると、領土内のチェスト類・額縁・チェスト付きトロッコを国民以外が開けなくなる。 */
+   public boolean protectContainers;
    /** 何回逃げ切ったら指名手配になるか。 */
    public int crimeWantedEscapeCount;
    /** 逃走歴が1回以上ある者に付く基礎賞金。 */
@@ -36,10 +46,58 @@ public class ConfigManager {
    public double crimeIncreasePerEscape;
    /** 盗賊状態が続く秒数。 */
    public int crimeCriminalDurationSeconds;
+   /** false にすると /n admin を丸ごと止める（/n admin reload だけは袋小路防止のため常に通す）。キー {@code admin.enabled}。 */
+   public boolean adminEnabled;
+   /** true にすると、コアの国家管理メニューに代表向けレベルアップボタンを出す。キー {@code features.nexus-levelup}。 */
+   public boolean nexusLevelupEnabled;
+   /** true にすると、nation.admin.nexus 保持者が他国のコアから管理画面を開ける。キー {@code features.visitor-nexus}。 */
+   public boolean visitorNexusEnabled;
+   /** true にすると国家ロール（役職と権限）機能を有効にする。false なら従来の「代表のみ」判定。キー {@code features.nation-roles}。 */
+   public boolean nationRolesEnabled;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
    /** レベル -> 領有できるチャンク数の上限。config の {@code levels.<lv>.max-chunks}。 */
    private final Map<Integer, Integer> levelMaxChunks = new HashMap<>();
+
+   /** /n admin config set が書く上書きファイル。config.yml には一切書き戻さない。 */
+   private static final String OVERRIDES_FILE = "admin-overrides.yml";
+
+   /**
+    * {@code /n admin config set} で変更を許すキーと、その値の型。
+    *
+    * <p>ここに無いキーは set も get もできない。意図的に外してあるもの:
+    * <ul>
+    *   <li>{@code database.*} — 本番の MySQL 接続情報。設定変更の副作用で壊す先が
+    *       DB 認証情報になるのは許容できないため対象外。</li>
+    *   <li>{@code levels.*} — config.yml ではインラインフロー記法のネスト構造で、
+    *       部分上書きの整合を取るのが難しく壊れやすい。第1弾では見送り。</li>
+    * </ul>
+    */
+   private static final Map<String, Class<?>> OVERRIDABLE_KEYS = createOverridableKeys();
+
+   private static Map<String, Class<?>> createOverridableKeys() {
+      // LinkedHashMap で列挙順を固定する（listKeys のタブ補完で毎回同じ並びにするため）
+      Map<String, Class<?>> keys = new LinkedHashMap<>();
+      keys.put("admin.enabled", Boolean.class);
+      keys.put("features.nexus-levelup", Boolean.class);
+      keys.put("features.visitor-nexus", Boolean.class);
+      keys.put("features.nation-roles", Boolean.class);
+      keys.put("nation.min-distance-chunks", Integer.class);
+      keys.put("nation.setup-cost", Double.class);
+      keys.put("nation.nexus-move-cost", Double.class);
+      keys.put("nation.home-warmup-seconds", Integer.class);
+      keys.put("protection.allow-citizen-tnt", Boolean.class);
+      keys.put("protection.protect-containers", Boolean.class);
+      keys.put("war.prep-minutes", Integer.class);
+      keys.put("war.core-health", Integer.class);
+      keys.put("war.declare-cost", Double.class);
+      keys.put("economy.contribution-ratio", Double.class);
+      keys.put("crime.wanted-escape-count", Integer.class);
+      keys.put("crime.initial-bounty", Double.class);
+      keys.put("crime.increase-per-escape", Double.class);
+      keys.put("crime.criminal-duration", Integer.class);
+      return keys;
+   }
 
    public ConfigManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -50,8 +108,12 @@ public class ConfigManager {
       this.plugin.saveDefaultConfig();
       this.plugin.reloadConfig();
       FileConfiguration config = this.plugin.getConfig();
+      // admin-overrides.yml があれば、ホワイトリストのキーだけメモリ上の config に重ねる。
+      // config.yml 本体には書き戻さない（saveConfig は誰も呼ばないことを確認済み）。
+      this.applyOverrides(config);
       this.nationCreateCost = config.getDouble("nation.setup-cost", 10000.0);
       this.nexusMoveCost = Math.max(0.0, config.getDouble("nation.nexus-move-cost", 50000.0));
+      this.homeWarmupSeconds = Math.max(1, config.getInt("nation.home-warmup-seconds", 5));
       this.minDistanceChunks = config.getInt("nation.min-distance-chunks", 5);
       this.coreBlockType = Material.matchMaterial(config.getString("nation.core-block", "BEACON"));
       if (this.coreBlockType == null) {
@@ -60,6 +122,7 @@ public class ConfigManager {
 
       this.confidentialFileModelData = config.getInt("nation.confidential-file-model-data", 1002);
       this.allowCitizenTnt = config.getBoolean("protection.allow-citizen-tnt", true);
+      this.protectContainers = config.getBoolean("protection.protect-containers", true);
       this.warPrepMinutes = config.getInt("war.prep-minutes", 1);
       this.warCoreHealth = config.getInt("war.core-health", 10);
       this.warDeclareCost = config.getDouble("war.declare-cost", 5000.0);
@@ -102,6 +165,121 @@ public class ConfigManager {
       }
 
       this.maxLevel = 10;
+      this.adminEnabled = config.getBoolean("admin.enabled", true);
+      this.nexusLevelupEnabled = config.getBoolean("features.nexus-levelup", false);
+      this.visitorNexusEnabled = config.getBoolean("features.visitor-nexus", false);
+      this.nationRolesEnabled = config.getBoolean("features.nation-roles", false);
+   }
+
+   /**
+    * admin-overrides.yml の内容を、メモリ上の config に重ねる。
+    *
+    * <p>ホワイトリスト（{@link #OVERRIDABLE_KEYS}）にあるキーだけを対象にする。
+    * ファイルが無ければ何もしない。手書きで壊れた値が混ざっていても、
+    * 型が合わないものは無視して警告を出すだけに留める（起動不能にはしない）。
+    */
+   private void applyOverrides(FileConfiguration config) {
+      File file = new File(this.plugin.getDataFolder(), OVERRIDES_FILE);
+      if (!file.isFile()) {
+         return;
+      }
+
+      YamlConfiguration overrides = YamlConfiguration.loadConfiguration(file);
+
+      for (Map.Entry<String, Class<?>> entry : OVERRIDABLE_KEYS.entrySet()) {
+         String key = entry.getKey();
+         if (!overrides.contains(key, true)) {
+            continue;
+         }
+
+         Object value = overrides.get(key);
+         Class<?> type = entry.getValue();
+         if (type == Boolean.class && value instanceof Boolean
+            || type == Integer.class && value instanceof Number
+            || type == Double.class && value instanceof Number) {
+            config.set(key, value);
+         } else {
+            this.plugin.getLogger().warning(OVERRIDES_FILE + " の " + key + " は " + type.getSimpleName() + " ではないため無視しました: " + value);
+         }
+      }
+   }
+
+   /**
+    * 設定の上書き値を admin-overrides.yml に書いて保存し、{@link #load()} を呼び直す。
+    *
+    * <p><b>config.yml には書かない。</b>config.yml は levels: のインラインフロー記法・
+    * 運用コメント・DB接続情報を含み、保存すると壊れるため（2026-08-07 設計書参照）。
+    * この上書きは実行したサーバーにしか効かない。
+    *
+    * @param key      ホワイトリストにあるキー（{@link #listKeys()} 参照）
+    * @param rawValue コマンド引数そのままの文字列
+    * @return 失敗理由。成功なら null
+    */
+   public String setOverride(String key, String rawValue) {
+      Class<?> type = key == null ? null : OVERRIDABLE_KEYS.get(key);
+      if (type == null || rawValue == null) {
+         return "このキーは変更できません: " + key + "（/n admin config list で一覧を確認）";
+      }
+
+      Object value;
+      if (type == Boolean.class) {
+         if (rawValue.equalsIgnoreCase("true")) {
+            value = Boolean.TRUE;
+         } else if (rawValue.equalsIgnoreCase("false")) {
+            value = Boolean.FALSE;
+         } else {
+            return key + " は true か false で指定してください: " + rawValue;
+         }
+      } else if (type == Integer.class) {
+         try {
+            value = Integer.parseInt(rawValue);
+         } catch (NumberFormatException e) {
+            return key + " は整数で指定してください: " + rawValue;
+         }
+      } else {
+         try {
+            double parsed = Double.parseDouble(rawValue);
+            if (Double.isNaN(parsed) || Double.isInfinite(parsed)) {
+               return key + " は数値で指定してください: " + rawValue;
+            }
+
+            value = parsed;
+         } catch (NumberFormatException e) {
+            return key + " は数値で指定してください: " + rawValue;
+         }
+      }
+
+      File file = new File(this.plugin.getDataFolder(), OVERRIDES_FILE);
+      YamlConfiguration overrides = YamlConfiguration.loadConfiguration(file);
+      overrides.set(key, value);
+
+      try {
+         overrides.save(file);
+      } catch (IOException e) {
+         return OVERRIDES_FILE + " の保存に失敗しました: " + e.getMessage();
+      }
+
+      this.load();
+      return null;
+   }
+
+   /**
+    * overrides 適用後の実効値を文字列で返す。
+    *
+    * @return 実効値。ホワイトリストに無いキーなら null
+    */
+   public String getEffective(String key) {
+      if (!OVERRIDABLE_KEYS.containsKey(key)) {
+         return null;
+      }
+
+      // load() が overrides を重ねた後のメモリ上の config をそのまま読む
+      return String.valueOf(this.plugin.getConfig().get(key));
+   }
+
+   /** {@code /n admin config set} で変更できるキーの一覧（タブ補完用）。並びは固定。 */
+   public List<String> listKeys() {
+      return new ArrayList<>(OVERRIDABLE_KEYS.keySet());
    }
 
    public double getLevelUpCost(int lv) {

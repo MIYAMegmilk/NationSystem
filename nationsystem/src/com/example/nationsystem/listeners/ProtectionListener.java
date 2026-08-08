@@ -61,9 +61,8 @@ public class ProtectionListener implements Listener {
    public void onBeaconPlace(BlockPlaceEvent event) {
       Player player = event.getPlayer();
       ItemStack item = event.getItemInHand();
-      if (item.getType() == Material.BEACON && item.hasItemMeta() && item.getItemMeta().hasCustomModelData() && item.getItemMeta().getCustomModelData() == 1001
-         )
-       {
+      // ここでは設置を取り消すだけで手持ちは減らさない。実際に消費するのは建国が成立したとき。
+      if (this.plugin.getGuiManager().isFoundingBeacon(item)) {
          event.setCancelled(true);
          if (this.plugin.getNationManager().getPlayerNationId(player.getUniqueId()) != -1) {
             player.sendMessage(Component.text("あなたはすでに国家に所属しています。", NamedTextColor.RED));

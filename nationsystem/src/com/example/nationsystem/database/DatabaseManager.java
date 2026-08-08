@@ -218,12 +218,13 @@ public class DatabaseManager {
       return new String[]{
          "CREATE TABLE IF NOT EXISTS {nations} (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, leader_uuid TEXT, created_at TEXT, level INTEGER DEFAULT 1, core_world TEXT, core_x INTEGER, core_y INTEGER, core_z INTEGER, treasury_type TEXT DEFAULT 'LEADER', parent_nation_id INTEGER DEFAULT -1, balance REAL DEFAULT 0, debt REAL DEFAULT 0, war_wins INTEGER DEFAULT 0, colonized_at TEXT, immune_until TEXT, cap_warn_since TEXT)",
          "CREATE TABLE IF NOT EXISTS {territory} (world TEXT, chunk_x INTEGER, chunk_z INTEGER, nation_id INTEGER, PRIMARY KEY(world, chunk_x, chunk_z))",
-         "CREATE TABLE IF NOT EXISTS {player_stats} (uuid TEXT PRIMARY KEY, escape_count INTEGER DEFAULT 0, extra_bounty REAL DEFAULT 0, nation_id INTEGER DEFAULT -1, contribution REAL DEFAULT 0)",
+         "CREATE TABLE IF NOT EXISTS {player_stats} (uuid TEXT PRIMARY KEY, escape_count INTEGER DEFAULT 0, extra_bounty REAL DEFAULT 0, nation_id INTEGER DEFAULT -1, contribution REAL DEFAULT 0, role_id INTEGER DEFAULT -1)",
          "CREATE TABLE IF NOT EXISTS {alliances} (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, leader_nation_id INTEGER, created_at TEXT)",
          "CREATE TABLE IF NOT EXISTS {alliance_members} (nation_id INTEGER PRIMARY KEY, alliance_id INTEGER)",
          "CREATE TABLE IF NOT EXISTS {pending_treaties} (winner_id INTEGER PRIMARY KEY, loser_id INTEGER)",
          "CREATE TABLE IF NOT EXISTS {nation_logs} (id INTEGER PRIMARY KEY AUTOINCREMENT, nation_id INTEGER, log_type TEXT, content TEXT, timestamp TEXT)",
          "CREATE TABLE IF NOT EXISTS {migration_state} (migration_key TEXT PRIMARY KEY, done INTEGER DEFAULT 0, note TEXT)",
+         "CREATE TABLE IF NOT EXISTS {nation_roles} (id INTEGER PRIMARY KEY AUTOINCREMENT, nation_id INTEGER, name TEXT, priority INTEGER DEFAULT 0, perms INTEGER DEFAULT 0, created_at TEXT)",
       };
    }
 
@@ -264,6 +265,7 @@ public class DatabaseManager {
             + "uuid VARCHAR(36) NOT NULL,"
             + "escape_count INT DEFAULT 0, extra_bounty DOUBLE DEFAULT 0,"
             + "nation_id INT DEFAULT -1, contribution DOUBLE DEFAULT 0,"
+            + "role_id INT DEFAULT -1,"
             + "PRIMARY KEY (uuid), KEY idx_player_stats_nation (nation_id)"
             + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
          "CREATE TABLE IF NOT EXISTS {alliances} ("
@@ -285,6 +287,12 @@ public class DatabaseManager {
             + "migration_key VARCHAR(64) NOT NULL, done TINYINT DEFAULT 0, note VARCHAR(255),"
             + "PRIMARY KEY (migration_key)"
             + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {nation_roles} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "nation_id INT, name VARCHAR(48), priority INT DEFAULT 0,"
+            + "perms BIGINT DEFAULT 0, created_at VARCHAR(32),"
+            + "PRIMARY KEY (id), KEY idx_nation_roles_nation (nation_id)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
       };
    }
 
@@ -303,6 +311,8 @@ public class DatabaseManager {
          this.addColumnIfMissing(stmt, "nations", "immune_until TEXT");
          this.addColumnIfMissing(stmt, "player_stats", "contribution REAL DEFAULT 0");
          this.addColumnIfMissing(stmt, "nations", "cap_warn_since TEXT");
+         // 国家ロール（1.3）。3台が同時に起動しても、遅れた側は duplicate column で握り潰されるだけなので安全。
+         this.addColumnIfMissing(stmt, "player_stats", "role_id INTEGER DEFAULT -1");
       } catch (SQLException e) {
          this.warn("スキーマの更新に失敗しました", e);
       }

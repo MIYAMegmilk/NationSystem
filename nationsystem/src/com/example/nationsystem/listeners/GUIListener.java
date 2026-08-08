@@ -5,11 +5,17 @@ import com.example.nationsystem.api.EconomyHook;
 import com.example.nationsystem.gui.NationGuiHolder;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
+import com.example.nationsystem.models.NationRole;
+import com.example.nationsystem.models.RolePermission;
+import java.util.Map;
+import java.util.UUID;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -19,6 +25,8 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 
 public class GUIListener implements Listener {
    private final NationPlugin plugin;
@@ -71,6 +79,57 @@ public class GUIListener implements Listener {
       // 付けられるため、以前は中身を自作した偽GUIを本物として処理できてしまっていた。
       boolean isOurGUI = event.getView().getTopInventory().getHolder() instanceof NationGuiHolder;
       if (isOurGUI) {
+         // 管理者用画面はタイトルではなく holder の Screen で先に分岐する。
+         // 下の title.contains 連鎖は部分一致で書かれていて、新タイトルを足すと
+         // 既存タイトルとの包含関係を全部見直す必要がある。holder の種別なら
+         // 既存画面はすべて Screen.GENERIC のままなので、この早期 return で挙動は一切変わらない。
+         NationGuiHolder holder = (NationGuiHolder)event.getView().getTopInventory().getHolder();
+         if (holder.getScreen() == NationGuiHolder.Screen.ADMIN_NATION) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleAdminNationClick(event, player, holder.getTargetNationId());
+            }
+
+            return;
+         }
+
+         // ロール管理の4画面も同じ理由でここで捌く。どれも下の title.contains 連鎖には到達しない。
+         if (holder.getScreen() == NationGuiHolder.Screen.ROLE_LIST) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleRoleListClick(event, player, holder);
+            }
+
+            return;
+         }
+
+         if (holder.getScreen() == NationGuiHolder.Screen.ROLE_EDIT) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleRoleEditClick(event, player, holder);
+            }
+
+            return;
+         }
+
+         if (holder.getScreen() == NationGuiHolder.Screen.ROLE_ASSIGN) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleRoleAssignClick(event, player, holder);
+            }
+
+            return;
+         }
+
+         if (holder.getScreen() == NationGuiHolder.Screen.ROLE_DELETE_CONFIRM) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleRoleDeleteConfirmClick(event, player, holder);
+            }
+
+            return;
+         }
+
          String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
          event.setCancelled(true);
          if (event.getWhoClicked() instanceof Player player) {
@@ -106,6 +165,11 @@ public class GUIListener implements Listener {
                   } else if (clicked.getType() == Material.TNT) {
                      player.closeInventory();
                      this.plugin.getNationManager().requestDeleteNation(player);
+                  } else if (clicked.getType() == Material.EXPERIENCE_BOTTLE) {
+                     // 代表か・費用が足りるか・上限Lvか、のチェックはすべて upgradeNation 側にある。
+                     // ここで前置チェックすると判定が二重になり、片方だけ直して食い違う事故のもとになる。
+                     this.plugin.getNationManager().upgradeNation(player);
+                     player.closeInventory();
                   } else if (clicked.getType() == Material.WRITABLE_BOOK) {
                      String displayName = PlainTextComponentSerializer.plainText().serialize(clicked.getItemMeta().displayName());
                      if (displayName.contains("戦争申請")) {
@@ -137,6 +201,11 @@ public class GUIListener implements Listener {
                      }
 
                      player.closeInventory();
+                  } else if (clicked.getType() == Material.NAME_TAG) {
+                     // ロール管理の入口。連鎖の末尾に足すこと。
+                     // 上の分岐は Material の一致だけで決まっており、間に挟むと
+                     // 既存の順序に依存した読み方（先に来たものが勝つ）が変わる。
+                     this.plugin.getGuiManager().openRoleListMenu(player);
                   }
                } else if (title.contains("援軍要請の送信対象国")) {
                   String name = PlainTextComponentSerializer.plainText().serialize(clicked.getItemMeta().displayName()).trim();
@@ -206,9 +275,11 @@ public class GUIListener implements Listener {
                         player.closeInventory();
                         player.sendMessage(Component.text("[寄付] 金額を入力してください。", NamedTextColor.YELLOW));
                      } else if (clicked.getType() == Material.GOLD_NUGGET) {
-                        Nation leaderNation = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
-                        if (leaderNation == null) {
-                           player.sendMessage(Component.text("国庫からの引き出しは国家代表（リーダー）のみ可能です。", NamedTextColor.RED));
+                        // 金銭が動く入口なので hasPermissionFresh（毎回DB・fail-closed）で判定する。
+                        // 代表は常に true、ロール機能OFF時は v1.2 相当（代表のみ）の結果が返る。
+                        // 最終防衛線は NationManager.withdrawFromTreasury 側にある。
+                        if (!this.plugin.getRoleManager().hasPermissionFresh(player.getUniqueId(), nId, RolePermission.TREASURY_WITHDRAW)) {
+                           player.sendMessage(Component.text("国庫からの引き出し権限がありません。", NamedTextColor.RED));
                            player.closeInventory();
                            return;
                         }
@@ -246,9 +317,11 @@ public class GUIListener implements Listener {
                      this.plugin.getNationManager().awaitingManualLog.put(player.getUniqueId(), -99);
                      player.sendMessage(Component.text("[建国] 国名をチャットに入力。", NamedTextColor.GREEN));
                   } else if (clicked.getType() == Material.RED_WOOL) {
+                     // ビーコンは設置時に消費していない（設置イベントごと取り消している）ので、
+                     // ここで返してはいけない。getFoundingBeacon は新品を作るファクトリなので、
+                     // 返したつもりでクリックのたびに1個ずつ増えていた。
                      player.closeInventory();
                      this.plugin.getNationManager().pendingFoundingLocations.remove(player.getUniqueId());
-                     player.getInventory().addItem(new ItemStack[]{this.plugin.getGuiManager().getFoundingBeacon()});
                   }
                } else if (title.contains("支配下の属領一覧")) {
                   String name = PlainTextComponentSerializer.plainText().serialize(clicked.getItemMeta().displayName()).trim();
@@ -310,5 +383,420 @@ public class GUIListener implements Listener {
             }
          }
       }
+   }
+
+   /**
+    * 管理者用の国家操作メニュー（{@link NationGuiHolder.Screen#ADMIN_NATION}）のクリック処理。
+    *
+    * <p>金額や名前の入力にチャット待ち（awaiting 系 Map）は使わず、コマンドを案内するだけにする。
+    * ChatListener は冒頭で解散待ちを無条件に消す作りなので、待ち受けを増やすと巻き添えが出る。
+    * クリックでチャット欄にコマンドが入る（suggestCommand）ので、手打ちの負担はほぼ無い。
+    */
+   private void handleAdminNationClick(InventoryClickEvent event, Player player, int nationId) {
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR) {
+         return;
+      }
+
+      if (clicked.getType() == Material.BARRIER) {
+         player.closeInventory();
+         return;
+      }
+
+      // 画面を開いたあとに解散されていることがあるので、コマンドを案内する前に生存確認する
+      Nation n = this.plugin.getNationManager().getNation(nationId);
+      if (n == null) {
+         player.closeInventory();
+         player.sendMessage(Component.text("対象の国家は既に存在しません。", NamedTextColor.RED));
+         return;
+      }
+
+      String cmd;
+      Component extra = null;
+      if (clicked.getType() == Material.GOLD_INGOT) {
+         cmd = "/n admin treasury give " + n.getName() + " ";
+         extra = Component.text("give のほか take / set も使えます。", NamedTextColor.GRAY);
+      } else if (clicked.getType() == Material.EXPERIENCE_BOTTLE) {
+         cmd = "/n admin setlevel " + n.getName() + " ";
+      } else if (clicked.getType() == Material.PLAYER_HEAD) {
+         cmd = "/n admin setleader " + n.getName() + " ";
+      } else if (clicked.getType() == Material.TNT) {
+         cmd = "/n admin disband " + n.getName();
+         extra = Component.text("実行前に必ず mysqldump を取ること。取り消せません。", NamedTextColor.RED);
+      } else {
+         // slot 4 の情報ブック等。押しても何も起きない
+         return;
+      }
+
+      player.closeInventory();
+      player.sendMessage(
+         Component.text("クリックでチャット欄に入力: ", NamedTextColor.YELLOW)
+            .append(Component.text(cmd.trim(), NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand(cmd)))
+      );
+      if (extra != null) {
+         player.sendMessage(extra);
+      }
+   }
+
+   /**
+    * ロール一覧（{@link NationGuiHolder.Screen#ROLE_LIST}）のクリック処理。
+    *
+    * <p>ロールの選択は表示名ではなく PDC の role_id で受ける。改名が割り込んでも指す先がずれない。
+    */
+   private void handleRoleListClick(InventoryClickEvent event, Player player, NationGuiHolder holder) {
+      if (!this.guardRoleScreen(player, holder)) {
+         return;
+      }
+
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      Integer roleId = this.readRoleId(clicked);
+      if (roleId != null) {
+         this.plugin.getGuiManager().openRoleEditMenu(player, roleId);
+         return;
+      }
+
+      int slot = event.getRawSlot();
+      if (slot == 8) {
+         player.closeInventory();
+      } else if (slot == 49) {
+         // 作成はロール名の入力が要るので、管理者用画面と同じくコマンドを案内するだけにする
+         // （チャット待ちの Map を増やすと ChatListener の巻き添えが出る）。
+         if (!this.guardRoleLeader(player)) {
+            return;
+         }
+
+         player.closeInventory();
+         this.sendSuggest(player, "/n role create ");
+      } else if (slot == 51) {
+         // プリセットは名前の入力が要らないのでその場で作る。
+         // createPresets は成功でも文言を返す（null は返らない）ので、そのまま出す。
+         if (!this.guardRoleLeader(player)) {
+            return;
+         }
+
+         String result = this.plugin.getRoleManager().createPresets(holder.getTargetNationId());
+         boolean created = result.startsWith("プリセットロールを作成しました");
+         player.sendMessage(Component.text(result, created ? NamedTextColor.GREEN : NamedTextColor.RED));
+         this.plugin.getGuiManager().openRoleListMenu(player);
+      }
+      // slot 18（国主の頭）は表示専用。押しても何も起きない
+   }
+
+   /**
+    * ロール編集（{@link NationGuiHolder.Screen#ROLE_EDIT}）のクリック処理。
+    *
+    * <p>{@link com.example.nationsystem.managers.RoleManager} の変更系は全て名前で受けるので、
+    * holder が持つ role_id から <b>操作の直前に</b>現在名を引き直してから呼ぶ。
+    * 画面を開いたあとに改名・削除が割り込んだ場合は引き直しが null になり、安全に失敗する。
+    */
+   private void handleRoleEditClick(InventoryClickEvent event, Player player, NationGuiHolder holder) {
+      if (!this.guardRoleScreen(player, holder)) {
+         return;
+      }
+
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      // 戻るだけはロールが消えていても通す（消えていれば一覧に出ないだけ）
+      if (event.getRawSlot() == 36) {
+         this.plugin.getGuiManager().openRoleListMenu(player);
+         return;
+      }
+
+      String action = this.readString(clicked, this.plugin.getGuiManager().roleActionKey);
+      if (action == null) {
+         return;
+      }
+
+      int nationId = holder.getTargetNationId();
+      NationRole role = this.requireRole(player, holder);
+      if (role == null) {
+         return;
+      }
+
+      switch (action) {
+         case "toggle" -> {
+            if (!this.guardRoleLeader(player)) {
+               return;
+            }
+
+            String permName = this.readString(clicked, this.plugin.getGuiManager().permNameKey);
+            RolePermission perm = permName == null ? null : RolePermission.fromInput(permName);
+            if (perm == null) {
+               return;
+            }
+
+            // 今 ON なら外す・OFF なら足す。状態は表示ではなく引き直したロールの perms で見る
+            boolean has = role.has(perm);
+            String error = has
+               ? this.plugin.getRoleManager().removePerm(nationId, role.name(), perm)
+               : this.plugin.getRoleManager().addPerm(nationId, role.name(), perm);
+            if (error != null) {
+               player.sendMessage(Component.text(error, NamedTextColor.RED));
+            } else if (has) {
+               player.sendMessage(Component.text("ロール「" + role.name() + "」から権限「" + perm.jp() + "」を外しました。", NamedTextColor.GREEN));
+            } else {
+               player.sendMessage(Component.text("ロール「" + role.name() + "」に権限「" + perm.jp() + "」を追加しました。", NamedTextColor.GREEN));
+            }
+
+            this.plugin.getGuiManager().openRoleEditMenu(player, role.id());
+         }
+         case "rename" -> {
+            if (!this.guardRoleLeader(player)) {
+               return;
+            }
+
+            player.closeInventory();
+            this.sendSuggest(player, "/n role rename " + role.name() + " ");
+         }
+         case "priority" -> {
+            if (!this.guardRoleLeader(player)) {
+               return;
+            }
+
+            player.closeInventory();
+            this.sendSuggest(player, "/n role priority " + role.name() + " ");
+         }
+         case "assign" -> this.plugin.getGuiManager().openRoleAssignMenu(player, role.id());
+         case "delete" -> this.plugin.getGuiManager().openRoleDeleteConfirm(player, role.id());
+         default -> {
+         }
+      }
+   }
+
+   /**
+    * ロールの付与（{@link NationGuiHolder.Screen#ROLE_ASSIGN}）のクリック処理。
+    *
+    * <p>頭は表示名ではなく PDC の member_uuid で受ける。
+    */
+   private void handleRoleAssignClick(InventoryClickEvent event, Player player, NationGuiHolder holder) {
+      if (!this.guardRoleScreen(player, holder)) {
+         return;
+      }
+
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      int slot = event.getRawSlot();
+      if (slot == 8) {
+         player.closeInventory();
+         return;
+      }
+
+      if (slot == 0) {
+         this.plugin.getGuiManager().openRoleEditMenu(player, holder.getTargetRoleId());
+         return;
+      }
+
+      String uuidText = this.readString(clicked, this.plugin.getGuiManager().memberUuidKey);
+      if (uuidText == null) {
+         return;
+      }
+
+      UUID target;
+      try {
+         target = UUID.fromString(uuidText);
+      } catch (IllegalArgumentException e) {
+         return;
+      }
+
+      if (!this.guardRoleLeader(player)) {
+         return;
+      }
+
+      int nationId = holder.getTargetNationId();
+      NationRole role = this.requireRole(player, holder);
+      if (role == null) {
+         return;
+      }
+
+      // 割当は「この画面のロールと一致するか」だけで見る。getRoleAssignments には
+      // 存在しないロールを指す孤児の role_id も混ざるが、一致比較なら影響を受けない。
+      Map<UUID, Integer> assignments = this.plugin.getRoleManager().getRoleAssignments(nationId);
+      Integer current = assignments.get(target);
+      boolean assigned = current != null && current.intValue() == role.id();
+      String name = this.memberName(target);
+      String error = assigned
+         ? this.plugin.getRoleManager().unassignRole(nationId, target)
+         : this.plugin.getRoleManager().assignRole(nationId, target, role.name());
+      if (error != null) {
+         player.sendMessage(Component.text(error, NamedTextColor.RED));
+      } else if (assigned) {
+         player.sendMessage(Component.text(name + " のロールを解除しました。", NamedTextColor.GREEN));
+      } else {
+         player.sendMessage(Component.text(name + " にロール「" + role.name() + "」を付与しました。", NamedTextColor.GREEN));
+      }
+
+      this.plugin.getGuiManager().openRoleAssignMenu(player, role.id());
+   }
+
+   /** ロール削除の最終確認（{@link NationGuiHolder.Screen#ROLE_DELETE_CONFIRM}）のクリック処理。 */
+   private void handleRoleDeleteConfirmClick(InventoryClickEvent event, Player player, NationGuiHolder holder) {
+      if (!this.guardRoleScreen(player, holder)) {
+         return;
+      }
+
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      int slot = event.getRawSlot();
+      if (slot == 15 && clicked.getType() == Material.RED_WOOL) {
+         this.plugin.getGuiManager().openRoleEditMenu(player, holder.getTargetRoleId());
+         return;
+      }
+
+      if (slot != 11 || clicked.getType() != Material.LIME_WOOL) {
+         return;
+      }
+
+      if (!this.guardRoleLeader(player)) {
+         return;
+      }
+
+      NationRole role = this.requireRole(player, holder);
+      if (role == null) {
+         return;
+      }
+
+      String error = this.plugin.getRoleManager().deleteRole(holder.getTargetNationId(), role.name());
+      if (error != null) {
+         player.sendMessage(Component.text(error, NamedTextColor.RED));
+      } else {
+         player.sendMessage(Component.text("ロール「" + role.name() + "」を削除しました。所属していた国民は無役になりました。", NamedTextColor.GREEN));
+      }
+
+      this.plugin.getGuiManager().openRoleListMenu(player);
+   }
+
+   /**
+    * ロール管理4画面すべてのクリックの冒頭で呼ぶ生存確認。
+    *
+    * <p>管理者用画面（{@link #handleAdminNationClick}）と同じ考え方で、
+    * 画面を開いたあとに前提が変わっていることがあるためクリックのたびに見る。
+    * ここで見るのは全クリックに共通する2つだけ。
+    * <ul>
+    *   <li>機能フラグ（features.nation-roles）が切られた</li>
+    *   <li>脱退・除名・解散で対象国の国民でなくなった</li>
+    * </ul>
+    *
+    * <p>代表かどうか（{@link #guardRoleLeader}）は変更系のクリックだけ、
+    * ロールの存在（{@link #requireRole}）はロールを指す画面だけで見る。
+    *
+    * <p><b>文言は {@link com.example.nationsystem.commands.RoleCommand#handle} と一字一句同じにすること。</b>
+    * GUI とコマンドで同じ拒否理由の言い方が割れると、どちらが効いたのか切り分けられなくなる。
+    *
+    * @return 続行してよければ true
+    */
+   private boolean guardRoleScreen(Player player, NationGuiHolder holder) {
+      // RoleCommand.handle の「機能フラグOFF」と同じ文言
+      if (!this.plugin.getRoleManager().isEnabled()) {
+         player.closeInventory();
+         player.sendMessage(Component.text("この機能は現在無効です。", NamedTextColor.RED));
+         return false;
+      }
+
+      // RoleCommand.handle の「未所属」と同じ文言。
+      // holder 側が -1（対象国を載せ忘れた画面）のときも、無所属と一致してしまわないよう弾く。
+      int nationId = holder.getTargetNationId();
+      if (nationId == -1 || this.plugin.getNationManager().getPlayerNationId(player.getUniqueId()) != nationId) {
+         player.closeInventory();
+         player.sendMessage(Component.text("国家に所属していません。", NamedTextColor.RED));
+         return false;
+      }
+
+      return true;
+   }
+
+   /**
+    * 変更系のクリックの直前だけ呼ぶ代表確認。画面を開いたあとの代表交代を拾う。
+    *
+    * <p>判定の形も文言も {@link com.example.nationsystem.commands.RoleCommand#handle} に合わせてある。
+    * 所属国の一致は {@link #guardRoleScreen} が見ているので、ここは代表かどうかだけを見る。
+    *
+    * @return 続行してよければ true
+    */
+   private boolean guardRoleLeader(Player player) {
+      if (this.plugin.getNationManager().getNationByLeader(player.getUniqueId()) != null) {
+         return true;
+      }
+
+      // RoleCommand.handle の「管理系サブコマンドを代表以外が叩いた」と同じ文言
+      player.closeInventory();
+      player.sendMessage(Component.text("ロールの管理は国家代表のみ可能です。", NamedTextColor.RED));
+      return false;
+   }
+
+   /**
+    * holder の role_id から現在のロールを引き直す。
+    *
+    * <p>他鯖・コマンドで消されていれば null になるので、一覧に戻して知らせる。
+    * 変更系 API は名前で受けるため、ここで引いた {@code name()} をそのまま渡すこと。
+    *
+    * @return 現在のロール。無ければ null
+    */
+   private NationRole requireRole(Player player, NationGuiHolder holder) {
+      NationRole role = this.plugin.getRoleManager().getRoleById(holder.getTargetNationId(), holder.getTargetRoleId());
+      if (role == null) {
+         this.plugin.getGuiManager().openRoleListMenu(player);
+         player.sendMessage(Component.text("そのロールは既に存在しません。", NamedTextColor.RED));
+      }
+
+      return role;
+   }
+
+   /**
+    * クリックされたのがGUI側（上のインベントリ）のマスか。
+    *
+    * <p>ロール管理の画面はスロット番号で分岐するので、これを見ないと
+    * プレイヤー自身のインベントリの同じ番号を押したときに誤爆する
+    * （{@link #onInventoryDrag} と同じ見方）。
+    */
+   private boolean isTopSlot(InventoryClickEvent event) {
+      int raw = event.getRawSlot();
+      return raw >= 0 && raw < event.getView().getTopInventory().getSize();
+   }
+
+   /** アイテムに埋めた role_id。無ければ null。 */
+   private Integer readRoleId(ItemStack item) {
+      if (item == null || !item.hasItemMeta()) {
+         return null;
+      }
+
+      PersistentDataContainer pdc = item.getItemMeta().getPersistentDataContainer();
+      return pdc.get(this.plugin.getGuiManager().roleIdKey, PersistentDataType.INTEGER);
+   }
+
+   /** アイテムに埋めた文字列。無ければ null。 */
+   private String readString(ItemStack item, NamespacedKey key) {
+      if (item == null || !item.hasItemMeta()) {
+         return null;
+      }
+
+      PersistentDataContainer pdc = item.getItemMeta().getPersistentDataContainer();
+      return pdc.get(key, PersistentDataType.STRING);
+   }
+
+   /** 表示用の国民名。名前が引けないときは UUID をそのまま出す。 */
+   private String memberName(UUID uuid) {
+      String name = Bukkit.getOfflinePlayer(uuid).getName();
+      return name != null ? name : uuid.toString();
+   }
+
+   /** コマンドを案内する。管理者用画面（{@link #handleAdminNationClick}）と同じ見た目に揃える。 */
+   private void sendSuggest(Player player, String cmd) {
+      player.sendMessage(
+         Component.text("クリックでチャット欄に入力: ", NamedTextColor.YELLOW)
+            .append(Component.text(cmd.trim(), NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand(cmd)))
+      );
    }
 }

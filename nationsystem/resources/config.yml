@@ -5,12 +5,18 @@
 # ------------------------------------------------------------
 # Velocity でサーバーを hub / main / sigen に分けると、sqlite のままでは
 # サーバーごとに国のデータが分裂する。3台で共有したいときだけ mysql にする。
+#
+# ★ 本番（hub / main / sigen）は 2026-08-04 から mysql で運用している。
+#   接続情報はサーバー側の plugins/NationSystem/config.yml にだけ書いてあり、
+#   このファイルには**絶対に書かない**（リポジトリは Nextcloud 上で共有されているため）。
+#   本番の値を知りたいときはサーバーの config を直接見ること。
 database:
   # sqlite … plugins/NationSystem/database.db に保存する（既定・従来どおり）
   # mysql  … 共有 MySQL に保存する。3台が同じ国・領土を見る
-  type: sqlite
+  type: mysql
 
   mysql:
+    # 実際の接続情報はサーバー側で設定する。ここは空のままにしておく
     host: ''
     port: 3306
     database: ''
@@ -31,18 +37,36 @@ database:
 
 # 建国に関する設定
 nation:
-  setup-cost: 10000.0
-  min-distance-chunks: 5
+  # 建国用ビーコンの購入費。2026-08-06 に一度 50000 へ下げたが、同日 100000 に戻した
+  setup-cost: 100000.0
+  # 既存の国からこのチャンク数以内には建国できない。2026-08-06 に 42 → 18 へ変更
+  min-distance-chunks: 18
   core-block: BEACON
   # コア（nexus）の移設1回あたりに国庫から引く金額。/nation nexus で使う。
   # 0 にすると無料。移設先は自国の領土内に限られる。
-  nexus-move-cost: 50000.0
+  # 2026-08-06 に 50000 → 500 へ変更
+  nexus-move-cost: 500.0
+  # /nation home の詠唱時間（秒）。/hub /main /sigen と同じ 5 秒に合わせてある。
+  # この間に 0.5 ブロック以上動くか、ダメージを受けるとキャンセルされる（視点移動は許容）。
+  # 1 未満を書いても 1 秒に切り上げられる。
+  home-warmup-seconds: 5
 
 # 領土の保護に関する設定
 protection:
   # true にすると、その国の国民が着火したTNTだけ領土内のブロックを壊せる（自国の整地用）。
   # false なら国民が着火しても壊れない。国外の人・着火者不明のTNTは、この設定に関係なく常に壊せない。
   allow-citizen-tnt: true
+
+  # true にすると、領土内の「中身を持つもの」を国民以外が触れなくなる（2026-08-06 追加）。
+  # 対象は次のとおり:
+  #   ・チェスト／樽／かまど／シュルカー／ホッパー／ディスペンサー／醸造台／書見台／
+  #     飾り壺／本棚／ジュークボックスなど、インベントリを持つブロック全部
+  #   ・領土の境界をまたぐラージチェスト（半分でも領土内なら領土外側からも開けない）
+  #   ・チェスト付きトロッコ／ボート／ロバ、額縁、アーマースタンド
+  #   ・領土外に置いたホッパー・ホッパー付きトロッコによる吸い出し
+  #     （外から領土内へ入れる分は通す。盗みではないため）
+  # OP は例外として常に開ける。運営が中身を確認するための抜け道。
+  protect-containers: true
 
 # 戦争に関する設定
 war:
@@ -89,3 +113,13 @@ levels:
   8: { cost: 1250000, size: 8, max-chunks: 289 }
   9: { cost: 1500000, size: 9, max-chunks: 361 }
   10: { cost: 2000000, size: 10, max-chunks: 441 }
+
+# ---- 管理者機能（2026-08-07 追加）----
+# admin-overrides.yml（/n admin config set が書く別ファイル）が同じキーを持つ場合はそちらが優先される
+admin:
+  enabled: true
+features:
+  nexus-levelup: false   # ネクサス（コア）右クリックのメニューに代表向けレベルアップボタンを出す
+  visitor-nexus: false   # nation.admin.nexus 保持者が他国のコアから管理画面を開ける
+  # 国家ロール（役職と権限）機能。false なら v1.2 までと同じ「代表のみ」判定に戻る（1.3）
+  nation-roles: false

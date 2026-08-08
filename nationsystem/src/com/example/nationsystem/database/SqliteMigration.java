@@ -48,11 +48,12 @@ class SqliteMigration {
       {"nations", "id", "name", "leader_uuid", "created_at", "level", "core_world", "core_x", "core_y", "core_z",
          "treasury_type", "parent_nation_id", "balance", "debt", "war_wins", "colonized_at", "immune_until", "cap_warn_since"},
       {"territory", "world", "chunk_x", "chunk_z", "nation_id"},
-      {"player_stats", "uuid", "escape_count", "extra_bounty", "nation_id", "contribution"},
+      {"player_stats", "uuid", "escape_count", "extra_bounty", "nation_id", "contribution", "role_id"},
       {"alliances", "id", "name", "leader_nation_id", "created_at"},
       {"alliance_members", "nation_id", "alliance_id"},
       {"pending_treaties", "winner_id", "loser_id"},
       {"nation_logs", "id", "nation_id", "log_type", "content", "timestamp"},
+      {"nation_roles", "id", "nation_id", "name", "priority", "perms", "created_at"},
    };
 
    private final DatabaseManager db;

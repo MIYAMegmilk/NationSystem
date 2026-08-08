@@ -1,12 +1,14 @@
 package com.example.nationsystem;
 
 import com.example.nationsystem.api.EconomyHook;
+import com.example.nationsystem.commands.AdminCommand;
 import com.example.nationsystem.commands.AllianceCommand;
 import com.example.nationsystem.commands.NationCommand;
 import com.example.nationsystem.commands.TreatyCommand;
 import com.example.nationsystem.database.DatabaseManager;
 import com.example.nationsystem.listeners.ChatListener;
 import com.example.nationsystem.listeners.CombatListener;
+import com.example.nationsystem.listeners.ContainerProtectionListener;
 import com.example.nationsystem.listeners.CoreBlockListener;
 import com.example.nationsystem.listeners.CrimeListener;
 import com.example.nationsystem.listeners.GUIListener;
@@ -14,12 +16,14 @@ import com.example.nationsystem.listeners.NPCListener;
 import com.example.nationsystem.listeners.ProtectionListener;
 import com.example.nationsystem.listeners.TerritoryListener;
 import com.example.nationsystem.listeners.WarListener;
+import com.example.nationsystem.managers.AdminAudit;
 import com.example.nationsystem.managers.AllianceManager;
 import com.example.nationsystem.managers.ConfigManager;
 import com.example.nationsystem.managers.CrimeManager;
 import com.example.nationsystem.managers.GUIManager;
 import com.example.nationsystem.managers.LogManager;
 import com.example.nationsystem.managers.NationManager;
+import com.example.nationsystem.managers.RoleManager;
 import com.example.nationsystem.managers.TerritoryManager;
 import com.example.nationsystem.managers.TreatyManager;
 import com.example.nationsystem.managers.WarManager;
@@ -32,6 +36,7 @@ public class NationPlugin extends JavaPlugin {
    private DatabaseManager databaseManager;
    private ConfigManager configManager;
    private NationManager nationManager;
+   private RoleManager roleManager;
    private TerritoryManager territoryManager;
    private CrimeManager crimeManager;
    private AllianceManager allianceManager;
@@ -39,6 +44,7 @@ public class NationPlugin extends JavaPlugin {
    private TreatyManager treatyManager;
    private GUIManager guiManager;
    private LogManager logManager;
+   private AdminAudit adminAudit;
 
    @Override
    public void onEnable() {
@@ -60,18 +66,22 @@ public class NationPlugin extends JavaPlugin {
          this.logManager = new LogManager(this);
          this.territoryManager = new TerritoryManager(this);
          this.nationManager = new NationManager(this);
+         this.roleManager = new RoleManager(this);
          this.crimeManager = new CrimeManager(this);
          this.allianceManager = new AllianceManager(this);
          this.warManager = new WarManager(this);
          this.treatyManager = new TreatyManager(this);
          this.guiManager = new GUIManager(this);
+         this.adminAudit = new AdminAudit(this);
          // 3つとも TabExecutor を実装しているのに setTabCompleter を呼んでおらず、
          // タブ補完が一度も効いていなかった。setExecutor は補完側を登録しない。
-         this.registerCommand("nation", new NationCommand(this));
+         // /n admin は独立コマンドではなく、NationCommand から AdminCommand へ委譲する。
+         this.registerCommand("nation", new NationCommand(this, new AdminCommand(this)));
          this.registerCommand("alliance", new AllianceCommand(this));
          this.registerCommand("treaty", new TreatyCommand(this));
          this.getServer().getPluginManager().registerEvents(new TerritoryListener(this), this);
          this.getServer().getPluginManager().registerEvents(new ProtectionListener(this), this);
+         this.getServer().getPluginManager().registerEvents(new ContainerProtectionListener(this), this);
          this.getServer().getPluginManager().registerEvents(new CrimeListener(this), this);
          this.getServer().getPluginManager().registerEvents(new CombatListener(this), this);
          this.getServer().getPluginManager().registerEvents(new WarListener(this), this);
@@ -81,6 +91,8 @@ public class NationPlugin extends JavaPlugin {
          this.getServer().getPluginManager().registerEvents(new CoreBlockListener(this), this);
          // 起動時点で読み込み済みのチャンクぶんを補う。以降は CoreBlockListener の ChunkLoadEvent が拾う。
          this.nationManager.placeMissingCoreBlocks();
+         // /nation home の詠唱を見張る。国民数の監視（startCapCheckTask）と同じくここで回し始める。
+         this.nationManager.startHomeWarmupTask();
          this.getLogger().info("NationSystem enabled successfully with Dynamic Level Cap and Core Protection.");
       }
    }
@@ -108,6 +120,11 @@ public class NationPlugin extends JavaPlugin {
          this.warManager.cleanupAllCores();
       }
 
+      if (this.nationManager != null) {
+         // 詠唱中のものは捨てる。永続化しないので、停止をまたいでテレポートが起きることはない。
+         this.nationManager.homeWarmups.clear();
+      }
+
       if (this.databaseManager != null) {
          this.databaseManager.close();
       }
@@ -127,6 +144,10 @@ public class NationPlugin extends JavaPlugin {
 
    public NationManager getNationManager() {
       return this.nationManager;
+   }
+
+   public RoleManager getRoleManager() {
+      return this.roleManager;
    }
 
    public TerritoryManager getTerritoryManager() {
@@ -155,5 +176,9 @@ public class NationPlugin extends JavaPlugin {
 
    public LogManager getLogManager() {
       return this.logManager;
+   }
+
+   public AdminAudit getAdminAudit() {
+      return this.adminAudit;
    }
 }

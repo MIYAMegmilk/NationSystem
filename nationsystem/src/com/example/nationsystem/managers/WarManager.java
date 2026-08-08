@@ -3,6 +3,7 @@ package com.example.nationsystem.managers;
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
+import com.example.nationsystem.models.RolePermission;
 import com.example.nationsystem.models.War;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -51,8 +52,14 @@ public class WarManager {
    }
 
    public void requestWar(Player attP, String defN) {
-      Nation att = this.plugin.getNationManager().getNationByLeader(attP.getUniqueId());
-      if (att != null && att.getParentNationId() == -1) {
+      NationManager nations = this.plugin.getNationManager();
+      Nation att = nations.getNation(nations.getPlayerNationId(attP.getUniqueId()));
+      if (att == null) {
+         attP.sendMessage(Component.text("国家に所属していません。", NamedTextColor.RED));
+      } else if (!this.plugin.getRoleManager().hasPermissionFresh(attP.getUniqueId(), att.getId(), RolePermission.WAR_DECLARE)) {
+         // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+         attP.sendMessage(Component.text("宣戦布告の権限がありません。", NamedTextColor.RED));
+      } else if (att.getParentNationId() == -1) {
          this.plugin
             .getNationManager()
             .getNationByName(defN)
@@ -63,11 +70,16 @@ public class WarManager {
                         attP.sendMessage(Component.text("保護期間中です。", NamedTextColor.RED));
                      } else if (!this.activeWars.containsKey(att.getId()) && !this.activeWars.containsKey(def.getId())) {
                         double fee = this.plugin.getConfigManager().warDeclareCost;
-                        if (att.getBalance() < fee) {
+                        // キャッシュの残高は他鯖の入出金で古いことがあるので、DB の最新値で判定する（lost update 対策）
+                        Nation attNow = this.plugin.getNationManager().reloadNation(att.getId());
+                        if (attNow == null) {
+                           attP.sendMessage(Component.text("国が見つかりません。", NamedTextColor.RED));
+                        } else if (attNow.getBalance() < fee) {
                            attP.sendMessage(Component.text("国庫資金不足！", NamedTextColor.RED));
+                        } else if (!this.plugin.getNationManager().applyBalanceDelta(att.getId(), -fee)) {
+                           // 引き落とせなかったら申請自体を成立させない（費用なしで宣戦だけ通さない）
+                           attP.sendMessage(Component.text("布告費用の処理に失敗しました。時間をおいて再度お試しください。", NamedTextColor.RED));
                         } else {
-                           att.setBalance(att.getBalance() - fee);
-                           this.plugin.getNationManager().saveNationEconomicData(att);
                            this.pendingRequests.put(def.getId(), att.getId());
                            attP.sendMessage(Component.text("[戦争] " + def.getName() + " へ宣戦布告を申請しました。", NamedTextColor.GREEN));
                            Player defL = Bukkit.getPlayer(def.getLeaderUUID());
@@ -85,7 +97,7 @@ public class WarManager {
                () -> attP.sendMessage(Component.text("国が見つかりません。", NamedTextColor.RED))
             );
       } else {
-         attP.sendMessage(Component.text("代表ではないか属領のため不可です。", NamedTextColor.RED));
+         attP.sendMessage(Component.text("属領は宣戦布告できません。", NamedTextColor.RED));
       }
    }
 
@@ -276,10 +288,11 @@ public class WarManager {
       }
 
       if (winner.getParentNationId() == loser.getId()) {
+         // 独立の後始末は非金銭フィールド（parent_nation_id / colonized_at / immune_until）だけなので saveNationState で書く
          winner.setParentNationId(-1);
          winner.setColonizedAt(null);
          winner.setImmuneUntil(LocalDateTime.now().plusMinutes(this.plugin.getConfigManager().indepProtectionMinutes));
-         this.plugin.getNationManager().saveNationEconomicData(winner);
+         this.plugin.getNationManager().saveNationState(winner);
          Bukkit.broadcast(Component.text("【独立達成】 ", NamedTextColor.GOLD).append(Component.text(winner.getName() + " は独立を勝ち取りました！", NamedTextColor.WHITE)));
       } else if (loser.getParentNationId() == winner.getId()) {
          Bukkit.broadcast(Component.text("【独立失敗】 ", NamedTextColor.RED).append(Component.text(loser.getName() + " の反乱は鎮圧されました。", NamedTextColor.WHITE)));

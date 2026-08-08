@@ -1,5 +1,5 @@
 name: NationSystem
-version: 1.1
+version: 1.4
 main: com.example.nationsystem.NationPlugin
 api-version: '1.21'
 prefix: NationSystem
@@ -8,7 +8,7 @@ softdepend: [PlaceholderAPI]
 commands:
   nation:
     description: 国システムのメインコマンド
-    usage: /nation [claim|unclaim|home|list|leave|invite|war|...]
+    usage: /nation [claim|unclaim|nexus|home|list|leave|kick|invite|war|role|admin|...]
     aliases: [n]
   alliance:
     description: 連合システムのメインコマンド
@@ -16,3 +16,56 @@ commands:
   treaty:
     description: 講和会議システムのメインコマンド
     usage: /treaty
+permissions:
+  nation.admin:
+    description: 管理コマンド /n admin のすべて（getfile / create の管理者判定にも使われる）
+    default: op
+    children:
+      nation.admin.reload: true
+      nation.admin.resync: true
+      nation.admin.info: true
+      nation.admin.tp: true
+      nation.admin.nexus: true
+      nation.admin.treasury: true
+      nation.admin.level: true
+      nation.admin.leader: true
+      nation.admin.member: true
+      nation.admin.config: true
+      nation.admin.role: true
+      nation.admin.disband: true
+  nation.admin.reload:
+    description: /n admin reload（フラグ admin.enabled に関係なく常に実行できる）
+    default: op
+  nation.admin.resync:
+    description: /n admin resync
+    default: op
+  nation.admin.info:
+    description: /n admin info <国名>
+    default: op
+  nation.admin.tp:
+    description: /n admin tp <国名>
+    default: op
+  nation.admin.nexus:
+    description: /n admin nexus <国名>
+    default: op
+  nation.admin.treasury:
+    description: /n admin treasury give|take|set と /n admin debt set
+    default: op
+  nation.admin.level:
+    description: /n admin setlevel <国名> <1-10>
+    default: op
+  nation.admin.leader:
+    description: /n admin setleader <国名> <プレイヤー>
+    default: op
+  nation.admin.member:
+    description: /n admin member remove <プレイヤー>
+    default: op
+  nation.admin.config:
+    description: /n admin config list|get|set（書き先は admin-overrides.yml。実行した鯖にだけ効く）
+    default: op
+  nation.admin.role:
+    description: /n admin role <国名> list|sweep
+    default: op
+  nation.admin.disband:
+    description: /n admin disband <国名> [confirm <国名>]
+    default: op

@@ -4,10 +4,14 @@ import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.gui.NationGuiHolder;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
+import com.example.nationsystem.models.NationRole;
+import com.example.nationsystem.models.RolePermission;
 import com.example.nationsystem.models.War;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.Map.Entry;
@@ -18,12 +22,14 @@ import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.persistence.PersistentDataType;
 
 public class GUIManager {
    private final NationPlugin plugin;
@@ -52,9 +58,31 @@ public class GUIManager {
    public final String REINFORCE_REQ_TITLE = "援軍要請の送信対象国";
    public final String REINFORCE_INV_TITLE = "届いている援軍要請一覧";
    public final String REINFORCE_DEC_TITLE = "援軍要請の可否判断";
+   public final String ADMIN_NATION_TITLE = "国家管理（管理者）";
+   public final String ROLE_LIST_TITLE = "役職管理";
+   public final String ROLE_EDIT_TITLE = "役職の編集";
+   public final String ROLE_ASSIGN_TITLE = "役職の割当";
+   public final String ROLE_DELETE_TITLE = "役職削除の確認";
+
+   /**
+    * ロール管理画面のアイテムに載せる目印。
+    *
+    * <p>ロール画面は表示名や Material ではなく、この PDC の値で押された対象を決める。
+    * ロール名は改名で変わり、Material は7種の権限トグルで使い回すので、
+    * 既存画面のような「表示名・Material で分岐」がそのままでは成立しない。
+    * {@link com.example.nationsystem.listeners.GUIListener} が読む側なので名前を変えないこと。
+    */
+   public final NamespacedKey roleIdKey;
+   public final NamespacedKey memberUuidKey;
+   public final NamespacedKey roleActionKey;
+   public final NamespacedKey permNameKey;
 
    public GUIManager(NationPlugin plugin) {
       this.plugin = plugin;
+      this.roleIdKey = new NamespacedKey(plugin, "role_id");
+      this.memberUuidKey = new NamespacedKey(plugin, "member_uuid");
+      this.roleActionKey = new NamespacedKey(plugin, "role_action");
+      this.permNameKey = new NamespacedKey(plugin, "perm_name");
    }
 
    /**
@@ -64,6 +92,23 @@ public class GUIManager {
     */
    private Inventory createGui(int size, Component title) {
       NationGuiHolder holder = new NationGuiHolder();
+      Inventory inv = Bukkit.createInventory(holder, size, title);
+      holder.setInventory(inv);
+      return inv;
+   }
+
+   /**
+    * 画面種別と対象国IDを holder に載せて作る版。
+    *
+    * <p>管理者用画面は「開いた本人の所属国」と「操作対象の国」が別物なので、
+    * 対象国IDをタイトル文字列に埋めるのではなく holder に持たせて
+    * {@link com.example.nationsystem.listeners.GUIListener} に渡す。
+    * 既存画面（{@link NationGuiHolder.Screen#GENERIC}）はこのオーバーロードを使わない。
+    */
+   private Inventory createGui(int size, Component title, NationGuiHolder.Screen screen, int targetNationId) {
+      NationGuiHolder holder = new NationGuiHolder();
+      holder.setScreen(screen);
+      holder.setTargetNationId(targetNationId);
       Inventory inv = Bukkit.createInventory(holder, size, title);
       holder.setInventory(inv);
       return inv;
@@ -97,6 +142,12 @@ public class GUIManager {
       return this.getConfidentialFile("国家");
    }
 
+   /**
+    * 建国用ビーコンを1個作る。<b>作るだけで、誰かに渡す判断はしていない。</b>
+    *
+    * <p>これは呼ぶたびに新品を作るファクトリなので、「返す」つもりで呼ぶと
+    * その場で1個増える。所持しているかどうかは {@link #isFoundingBeacon} で見ること。
+    */
    public ItemStack getFoundingBeacon() {
       ItemStack item = new ItemStack(Material.BEACON);
       ItemMeta meta = item.getItemMeta();
@@ -119,9 +170,28 @@ public class GUIManager {
       return item;
    }
 
+   /**
+    * そのアイテムが建国用ビーコンかどうか。
+    *
+    * <p>判定を {@link #getFoundingBeacon} と同じ場所に置いてある。
+    * 以前は CustomModelData の 1001 が生成側・設置側・消費側の3箇所に散っていて、
+    * 「持っているか」を見ずに新品を渡す処理が紛れ込んでいた。
+    */
+   public boolean isFoundingBeacon(ItemStack item) {
+      return item != null
+         && item.getType() == Material.BEACON
+         && item.hasItemMeta()
+         && item.getItemMeta().hasCustomModelData()
+         && item.getItemMeta().getCustomModelData() == 1001;
+   }
+
    public void openMainMenu(Player player) {
       Inventory inv = this.createGui(36, MiniMessage.miniMessage().deserialize("<dark_gray><bold>国家管理メニュー</bold></dark_gray>"));
       Nation n = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+      // 代表かどうかは「getNationByLeader で取れたか」で判定する。
+      // 下の fallback（国民として取得）で n が埋まった場合と区別しないと、
+      // 一般国民にもレベルアップボタンが出てしまう（押しても upgradeNation が弾くが、出さないのが筋）。
+      boolean isLeader = n != null;
       if (n == null) {
          int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
          if (nid != -1) {
@@ -149,6 +219,29 @@ public class GUIManager {
                )
             )
          );
+         // ネクサスからのレベルアップ。フラグで殺せるようにしてあり、false なら置かない（＝旧挙動）。
+         // 属領はレベルアップさせない（独立国のみ）。GUIListener は Material で分岐するため、
+         // この画面で未使用の EXPERIENCE_BOTTLE を使う。
+         if (this.plugin.getConfigManager().nexusLevelupEnabled && isLeader && n.getParentNationId() == -1) {
+            List<String> lvLore;
+            if (n.getLevel() >= this.plugin.getConfigManager().maxLevel) {
+               // 最大レベルでも BARRIER に差し替えない。Material を変えると GUIListener の分岐先が変わってしまうので、
+               // 同じ瓶のまま lore だけで伝える（押しても upgradeNation 側が弾く）。
+               lvLore = List.of(
+                  "<gold>最大レベルです</gold>",
+                  "<white>現在: <green>Lv." + n.getLevel() + "</green></white>"
+               );
+            } else {
+               lvLore = List.of(
+                  "<white>次レベル: <green>Lv." + (n.getLevel() + 1) + "</green></white>",
+                  "<white>費用: <yellow>" + String.format("%,.0f", this.plugin.getConfigManager().getLevelUpCost(n.getLevel() + 1)) + "円</yellow></white>",
+                  "<white>現在の国庫: <gold>" + String.format("%,.0f", n.getBalance()) + "円</gold></white>"
+               );
+            }
+
+            inv.setItem(13, this.createItem(Material.EXPERIENCE_BOTTLE, "<green><bold>⬆ 国家レベルアップ</bold></green>", lvLore));
+         }
+
          Integer attId = this.plugin.getWarManager().getPendingAttackerId(n.getId());
          if (attId != null) {
             inv.setItem(
@@ -204,10 +297,110 @@ public class GUIManager {
       }
 
       inv.setItem(28, this.createItem(Material.BOOK, "<aqua><bold>\ud83d\udc65 国民一覧</bold></aqua>", List.of("")));
+      // 役職管理への導線。国に属していて、かつロール機能が有効な鯖でだけ置く
+      // （フラグOFFならロールは全く効かないので、押せる入口も作らない）。
+      // GUIListener は Material で分岐するため、この画面で未使用の NAME_TAG を使う。
+      // 国主以外にも出すが、開いた先で編集系のボタンは置かれない（閲覧のみ）。
+      if (n != null && this.plugin.getRoleManager().isEnabled()) {
+         List<String> roleLore = isLeader
+            ? List.of("<gray>役職の作成・権限設定・国民への割当</gray>")
+            : List.of("<gray>国の役職と権限を確認します</gray>", "<yellow>閲覧のみ（変更は国主のみ）</yellow>");
+         inv.setItem(29, this.createItem(Material.NAME_TAG, "<light_purple><bold>\ud83c\udff7 役職管理</bold></light_purple>", roleLore));
+      }
+
       inv.setItem(31, this.createItem(Material.BOOKSHELF, "<blue><bold>\ud83d\udcda 国家ログ</bold></blue>", List.of("")));
       inv.setItem(32, this.createItem(Material.GLOBE_BANNER_PATTERN, "<green><bold>\ud83c\udf0d 連合国一覧</bold></green>", List.of("")));
       inv.setItem(35, this.createItem(Material.TNT, "<red><bold>\ud83d\udca3 国家解散</bold></red>", List.of("<red>※取り消し不可</red>")));
       player.openInventory(inv);
+   }
+
+   /**
+    * 管理者用の国家操作メニュー。非国民（op / nation.admin.nexus）がネクサスから開く画面。
+    *
+    * <p>代表専用の既存ボタン（解散・独立・講和・属領解放）は<b>最初から置かない</b>。
+    * それらの処理は「押した本人の国」を getNationByLeader で引く前提なので、
+    * 非国民が押すと全部無反応になる。置かなければその問題は構造的に起きない。
+    *
+    * <p>金額入力はチャット待ち（awaiting 系 Map + ChatListener）を使わず、コマンドへ誘導するだけにする。
+    * ChatListener は冒頭で pendingDisband を無条件に消す作りで、追加の待ち受けを安全に足せない。
+    */
+   public void openAdminNationMenu(Player admin, int nationId) {
+      // 開く直前に DB から読み直す。他鯖で金額やレベルが変わっていても、この画面は最新値を見せる。
+      Nation n = this.plugin.getNationManager().reloadNation(nationId);
+      if (n == null) {
+         admin.sendMessage(MiniMessage.miniMessage().deserialize("<red>対象の国家が見つかりません（ID: " + nationId + "）。既に解散した可能性があります。</red>"));
+         return;
+      }
+
+      Inventory inv = this.createGui(
+         27,
+         MiniMessage.miniMessage().deserialize("<dark_red><bold>" + this.ADMIN_NATION_TITLE + "</bold></dark_red>"),
+         NationGuiHolder.Screen.ADMIN_NATION,
+         nationId
+      );
+      int members = this.plugin.getNationManager().getMemberCount(nationId);
+      int chunks = this.plugin.getTerritoryManager().getChunkCount(nationId);
+      String parent;
+      if (n.getParentNationId() == -1) {
+         parent = "<aqua>独立国家</aqua>";
+      } else {
+         Nation parentNation = this.plugin.getNationManager().getNation(n.getParentNationId());
+         parent = "<gray>" + (parentNation != null ? parentNation.getName() : "不明 (ID: " + n.getParentNationId() + ")") + " の属領</gray>";
+      }
+
+      String leaderName = Bukkit.getOfflinePlayer(n.getLeaderUUID()).getName();
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.ENCHANTED_BOOK,
+            "<gold><bold>✦ " + n.getName() + " ✦</bold></gold>",
+            List.of(
+               "<dark_gray>════════════════════════</dark_gray>",
+               "  <white>\ud83d\udcc8 レベル: <green>Lv." + n.getLevel() + "</green></white>",
+               "  <white>\ud83d\udcb0 国庫: <gold>" + String.format("%,.0f", n.getBalance()) + "円</gold></white>",
+               "  <white>\ud83d\udcb8 借金: <red>" + String.format("%,.0f", n.getDebt()) + "円</red></white>",
+               "  <white>\ud83d\udc65 国民: <light_purple>" + members + " 名</light_purple></white>",
+               "  <white>\ud83d\uddfa 領土: <yellow>" + chunks + " チャンク</yellow></white>",
+               "  <white>\ud83d\udee1 親国: " + parent + "</white>",
+               "  <white>\ud83d\udc51 代表: <yellow>" + (leaderName != null ? leaderName : "不明") + "</yellow></white>",
+               "<dark_gray>════════════════════════</dark_gray>"
+            )
+         )
+      );
+      inv.setItem(
+         10,
+         this.createItem(
+            Material.GOLD_INGOT,
+            "<gold><bold>\ud83d\udcb0 国庫を操作</bold></gold>",
+            List.of("<gray>/n admin treasury give|take|set <国名> <額></gray>", "<gray>クリックでコマンドを案内</gray>")
+         )
+      );
+      inv.setItem(
+         12,
+         this.createItem(
+            Material.EXPERIENCE_BOTTLE,
+            "<green><bold>\ud83d\udcc8 レベル変更</bold></green>",
+            List.of("<gray>/n admin setlevel <国名> <1-10></gray>", "<gray>クリックでコマンドを案内</gray>")
+         )
+      );
+      inv.setItem(
+         14,
+         this.createItem(
+            Material.PLAYER_HEAD,
+            "<blue><bold>\ud83d\udc51 代表を変更</bold></blue>",
+            List.of("<gray>/n admin setleader <国名> <プレイヤー></gray>", "<gray>クリックでコマンドを案内</gray>")
+         )
+      );
+      inv.setItem(
+         16,
+         this.createItem(
+            Material.TNT,
+            "<red><bold>\ud83d\udca3 強制解散</bold></red>",
+            List.of("<gray>/n admin disband <国名></gray>", "<red>実行前に mysqldump を取ること</red>")
+         )
+      );
+      inv.setItem(22, this.createItem(Material.BARRIER, "<red><bold>閉じる</bold></red>", List.of("")));
+      admin.openInventory(inv);
    }
 
    public void openTreasuryMenu(Player p) {
@@ -227,7 +420,7 @@ public class GUIManager {
             )
          );
          inv.setItem(10, this.createItem(Material.CHEST_MINECART, "<green><bold>寄付する</bold></green>", List.of("<gray>クリックで金額入力</gray>")));
-         inv.setItem(12, this.createItem(Material.GOLD_NUGGET, "<yellow><bold>国庫から引き出す</bold></yellow>", List.of("<gray>クリックで金額入力 (代表者専用)</gray>")));
+         inv.setItem(12, this.createItem(Material.GOLD_NUGGET, "<yellow><bold>国庫から引き出す</bold></yellow>", List.of("<gray>クリックで金額入力 (代表・引き出し権限を持つ役職)</gray>")));
          inv.setItem(14, this.createItem(Material.NETHER_STAR, "<light_purple><bold>国内寄付貢献ランキング</bold></light_purple>", List.of("<gray>クリックで貢献者を表示</gray>")));
          inv.setItem(16, this.createItem(Material.RAW_GOLD, "<red><bold>借金を返済</bold></red>", List.of("<gray>クリックで金額入力</gray>")));
          p.openInventory(inv);
@@ -564,6 +757,368 @@ public class GUIManager {
       p.openInventory(inv);
    }
 
+   /**
+    * 役職の一覧。国民なら誰でも開ける。
+    *
+    * <p>並びは {@link RoleManager#listRoles} の返り順（優先度の降順）をそのまま使う。
+    * 18番の国主の頭は序列の頂点を示すアンカーで、PDC を載せていないので押しても何も起きない。
+    *
+    * <p>作成系のボタンは国主にしか置かない（管理者画面と同じ考え方で、
+    * 置かなければ「押したのに無反応」が構造的に起きない）。
+    */
+   public void openRoleListMenu(Player player) {
+      int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>国家に所属していません。</red>"));
+         return;
+      }
+
+      Nation n = this.plugin.getNationManager().getNation(nid);
+      if (n == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>所属している国家が見つかりません。</red>"));
+         return;
+      }
+
+      boolean isLeader = n.getLeaderUUID().equals(player.getUniqueId());
+      List<NationRole> roles = this.plugin.getRoleManager().listRoles(nid);
+      Map<Integer, NationRole> validRoles = this.roleById(roles);
+      Map<Integer, Integer> counts = this.countMembersByRole(nid, validRoles);
+      Inventory inv = this.createGui(
+         54,
+         MiniMessage.miniMessage().deserialize("<light_purple><bold>" + this.ROLE_LIST_TITLE + "</bold></light_purple>"),
+         NationGuiHolder.Screen.ROLE_LIST,
+         nid
+      );
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.WRITTEN_BOOK,
+            "<gold><bold>役職とは</bold></gold>",
+            List.of(
+               "<gray>国民に役職を付けると、引き出し・招待などを</gray>",
+               "<gray>役職ごとに許可できます。</gray>",
+               "<gray>序列は上にあるものほど強く、除名は自分より</gray>",
+               "<gray>下の序列にしか行えません。</gray>",
+               "<yellow>国主は役職に関係なく常に全権限を持ちます。</yellow>"
+            )
+         )
+      );
+      inv.setItem(8, this.createItem(Material.BARRIER, "<red><bold>閉じる</bold></red>", List.of("")));
+      String leaderName = Bukkit.getOfflinePlayer(n.getLeaderUUID()).getName();
+      inv.setItem(
+         18,
+         this.createHeadItem(
+            Bukkit.getOfflinePlayer(n.getLeaderUUID()),
+            "<gold><bold>\ud83d\udc51 国主: " + (leaderName != null ? leaderName : "不明") + "</bold></gold>",
+            List.of("<gray>序列の頂点・全権限</gray>", "<dark_gray>この枠は操作できません</dark_gray>")
+         )
+      );
+
+      // 19〜28 の10枠。1国あたりのロール上限が10なのでちょうど収まる。
+      for (int i = 0; i < roles.size() && i < 10; i++) {
+         NationRole role = roles.get(i);
+         ItemStack item = this.createItem(
+            Material.NAME_TAG,
+            "<yellow><bold>" + role.name() + "</bold></yellow>",
+            List.of(
+               "<gray>優先度: <white>" + role.priority() + "</white></gray>",
+               "<gray>できること: <white>" + this.permSummary(role) + "</white></gray>",
+               "<gray>いま <light_purple>" + counts.getOrDefault(role.id(), 0) + "</light_purple> 人</gray>",
+               isLeader ? "<dark_gray>クリックで編集</dark_gray>" : "<dark_gray>変更できるのは国主だけです</dark_gray>"
+            )
+         );
+         inv.setItem(19 + i, this.tagInt(item, this.roleIdKey, role.id()));
+      }
+
+      if (roles.isEmpty()) {
+         inv.setItem(
+            22,
+            this.createItem(
+               Material.PAPER,
+               "<gray>まだ役職がありません</gray>",
+               List.of(isLeader ? "<yellow>下の「プリセット作成」から始められます</yellow>" : "<gray>国主が作るまで何もありません</gray>")
+            )
+         );
+      }
+
+      if (isLeader) {
+         inv.setItem(
+            49,
+            this.createItem(
+               Material.ANVIL, "<green><bold>＋ 新規作成</bold></green>", List.of("<gray>クリックで作成に進みます</gray>", "<dark_gray>1国あたり10個まで</dark_gray>")
+            )
+         );
+         inv.setItem(
+            51,
+            this.createItem(
+               Material.LECTERN,
+               "<aqua><bold>プリセット作成</bold></aqua>",
+               List.of("<gray>大臣(90) / 騎士(50) / 市民(10) をまとめて作ります</gray>", "<dark_gray>同名の役職がある分はスキップされます</dark_gray>")
+            )
+         );
+      }
+
+      player.openInventory(inv);
+   }
+
+   /**
+    * 役職1つの編集画面。権限のON/OFFは19〜25の7枠に {@link RolePermission#values()} の順で固定して並べる。
+    *
+    * <p>編集系（改名・優先度・割当・削除）は国主にしか置かない。トグルは国主以外にも見せるが、
+    * 押されたときの拒否は {@link com.example.nationsystem.listeners.GUIListener} の責務。
+    */
+   public void openRoleEditMenu(Player player, int roleId) {
+      int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>国家に所属していません。</red>"));
+         return;
+      }
+
+      Nation n = this.plugin.getNationManager().getNation(nid);
+      if (n == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>所属している国家が見つかりません。</red>"));
+         return;
+      }
+
+      NationRole role = this.plugin.getRoleManager().getRoleById(nid, roleId);
+      if (role == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>その役職は見つかりません。既に削除された可能性があります。</red>"));
+         return;
+      }
+
+      boolean isLeader = n.getLeaderUUID().equals(player.getUniqueId());
+      int holders = this.countHolders(nid, roleId);
+      Inventory inv = this.createGui(
+         45,
+         MiniMessage.miniMessage().deserialize("<light_purple><bold>" + this.ROLE_EDIT_TITLE + "</bold></light_purple>"),
+         NationGuiHolder.Screen.ROLE_EDIT,
+         nid
+      );
+      ((NationGuiHolder)inv.getHolder()).setTargetRoleId(roleId);
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.NAME_TAG,
+            "<yellow><bold>" + role.name() + "</bold></yellow>",
+            List.of(
+               "<gray>優先度: <white>" + role.priority() + "</white></gray>",
+               "<gray>割当: <light_purple>" + holders + "</light_purple> 人</gray>",
+               "<dark_gray>優先度は数字が大きいほど上位</dark_gray>"
+            )
+         )
+      );
+
+      RolePermission[] perms = RolePermission.values();
+
+      for (int i = 0; i < perms.length; i++) {
+         int slot = 19 + i;
+         // 権限を8個目以降に増やしても枠から溢れないようにする（増やすときは枠の設計から見直すこと）。
+         if (slot > 25) {
+            break;
+         }
+
+         RolePermission perm = perms[i];
+         boolean on = role.has(perm);
+         ItemStack item = this.createItem(
+            on ? Material.LIME_DYE : Material.GRAY_DYE,
+            on ? "<green><bold>✔ " + perm.jp() + "</bold></green>" : "<gray>✖ " + perm.jp() + "</gray>",
+            List.of(
+               "<gray>" + this.permDescription(perm) + "</gray>",
+               on ? "<green>現在: 許可</green>" : "<dark_gray>現在: 不許可</dark_gray>",
+               isLeader ? "<yellow>クリックで切り替え</yellow>" : "<dark_gray>変更できるのは国主だけです</dark_gray>"
+            )
+         );
+         this.tagString(item, this.roleActionKey, "toggle");
+         this.tagString(item, this.permNameKey, perm.name());
+         if (on) {
+            this.glint(item);
+         }
+
+         inv.setItem(slot, item);
+      }
+
+      inv.setItem(36, this.createItem(Material.ARROW, "<white><bold>← 一覧に戻る</bold></white>", List.of("")));
+      if (isLeader) {
+         inv.setItem(
+            38,
+            this.tagString(
+               this.createItem(Material.ANVIL, "<aqua><bold>改名</bold></aqua>", List.of("<gray>クリックで名前の変更に進みます</gray>")), this.roleActionKey, "rename"
+            )
+         );
+         inv.setItem(
+            40,
+            this.tagString(
+               this.createItem(
+                  Material.LADDER,
+                  "<aqua><bold>優先度を変更</bold></aqua>",
+                  List.of("<gray>現在: <white>" + role.priority() + "</white></gray>", "<gray>クリックで変更に進みます</gray>")
+               ),
+               this.roleActionKey,
+               "priority"
+            )
+         );
+         inv.setItem(
+            42,
+            this.tagString(
+               this.createItem(Material.PLAYER_HEAD, "<blue><bold>国民に割当</bold></blue>", List.of("<gray>この役職を付ける国民を選びます</gray>")),
+               this.roleActionKey,
+               "assign"
+            )
+         );
+         inv.setItem(
+            44,
+            this.tagString(
+               this.createItem(Material.TNT, "<red><bold>削除</bold></red>", List.of("<gray>付いている " + holders + " 人は無役に戻ります</gray>", "<red>※取り消し不可</red>")),
+               this.roleActionKey,
+               "delete"
+            )
+         );
+      }
+
+      player.openInventory(inv);
+   }
+
+   /**
+    * 役職を付ける国民を選ぶ画面。9〜44 の36枠に国民の頭を並べる。
+    *
+    * <p>国主は {@link NationManager#getNationMembers} に含まれるが、役職の対象外なので除外する。
+    * この役職の保持者を先頭に寄せて光らせ、外す操作も同じ枠から行えるようにしてある。
+    */
+   public void openRoleAssignMenu(Player player, int roleId) {
+      int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>国家に所属していません。</red>"));
+         return;
+      }
+
+      Nation n = this.plugin.getNationManager().getNation(nid);
+      if (n == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>所属している国家が見つかりません。</red>"));
+         return;
+      }
+
+      NationRole role = this.plugin.getRoleManager().getRoleById(nid, roleId);
+      if (role == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>その役職は見つかりません。既に削除された可能性があります。</red>"));
+         return;
+      }
+
+      Map<Integer, NationRole> validRoles = this.roleById(this.plugin.getRoleManager().listRoles(nid));
+      Map<UUID, Integer> assignments = this.plugin.getRoleManager().getRoleAssignments(nid);
+      List<UUID> holders = new ArrayList<>();
+      List<UUID> others = new ArrayList<>();
+
+      for (UUID u : this.plugin.getNationManager().getNationMembers(nid)) {
+         if (!u.equals(n.getLeaderUUID())) {
+            NationRole current = this.currentRole(assignments, validRoles, u);
+            if (current != null && current.id() == roleId) {
+               holders.add(u);
+            } else {
+               others.add(u);
+            }
+         }
+      }
+
+      List<UUID> ordered = new ArrayList<>(holders);
+      ordered.addAll(others);
+      Inventory inv = this.createGui(
+         54,
+         MiniMessage.miniMessage().deserialize("<light_purple><bold>" + this.ROLE_ASSIGN_TITLE + "</bold></light_purple>"),
+         NationGuiHolder.Screen.ROLE_ASSIGN,
+         nid
+      );
+      ((NationGuiHolder)inv.getHolder()).setTargetRoleId(roleId);
+      inv.setItem(0, this.createItem(Material.ARROW, "<white><bold>← 編集に戻る</bold></white>", List.of("")));
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.NAME_TAG,
+            "<yellow><bold>" + role.name() + "</bold></yellow>",
+            List.of("<gray>優先度: <white>" + role.priority() + "</white></gray>", "<gray>この役職を付ける国民を選んでください</gray>")
+         )
+      );
+      inv.setItem(8, this.createItem(Material.BARRIER, "<red><bold>閉じる</bold></red>", List.of("")));
+
+      // 9〜44 の36枠で描画を打ち切る。1国の上限が33人なので通常は溢れない。
+      int slot = 9;
+
+      for (UUID u : ordered) {
+         if (slot > 44) {
+            break;
+         }
+
+         OfflinePlayer op = Bukkit.getOfflinePlayer(u);
+         NationRole current = this.currentRole(assignments, validRoles, u);
+         boolean isHolder = current != null && current.id() == roleId;
+         ItemStack head = this.createHeadItem(
+            op,
+            "<white>" + (op.getName() != null ? op.getName() : "不明") + "</white>",
+            List.of(
+               "<gray>現在: <yellow>" + (current != null ? current.name() : "無役") + "</yellow></gray>",
+               isHolder ? "<red>クリックで役職を外す</red>" : "<green>クリックで「" + role.name() + "」にする</green>"
+            )
+         );
+         this.tagString(head, this.memberUuidKey, u.toString());
+         if (isHolder) {
+            this.glint(head);
+         }
+
+         inv.setItem(slot++, head);
+      }
+
+      if (ordered.size() > 36) {
+         inv.setItem(
+            49,
+            this.createItem(
+               Material.PAPER,
+               "<yellow>表示しきれない国民がいます</yellow>",
+               List.of("<gray>残りは /n role set プレイヤー名 役職名 で指定してください</gray>")
+            )
+         );
+      }
+
+      player.openInventory(inv);
+   }
+
+   /** 役職削除の最終確認。既存の確認画面（属領解放・宣戦受諾）と同じ LIME / RED の並びに揃えてある。 */
+   public void openRoleDeleteConfirm(Player player, int roleId) {
+      int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>国家に所属していません。</red>"));
+         return;
+      }
+
+      NationRole role = this.plugin.getRoleManager().getRoleById(nid, roleId);
+      if (role == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>その役職は見つかりません。既に削除された可能性があります。</red>"));
+         return;
+      }
+
+      int holders = this.countHolders(nid, roleId);
+      Inventory inv = this.createGui(
+         27,
+         MiniMessage.miniMessage().deserialize("<red><bold>" + this.ROLE_DELETE_TITLE + "</bold></red>"),
+         NationGuiHolder.Screen.ROLE_DELETE_CONFIRM,
+         nid
+      );
+      ((NationGuiHolder)inv.getHolder()).setTargetRoleId(roleId);
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.NAME_TAG,
+            "<white>対象: <yellow>" + role.name() + "</yellow></white>",
+            List.of(
+               "<gray>優先度: <white>" + role.priority() + "</white></gray>",
+               "<gray>付いている <light_purple>" + holders + "</light_purple> 人は無役に戻ります</gray>",
+               "<red>※取り消せません</red>"
+            )
+         )
+      );
+      inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green><bold>削除する</bold></green>", List.of("")));
+      inv.setItem(15, this.createItem(Material.RED_WOOL, "<red><bold>やめる</bold></red>", List.of("")));
+      player.openInventory(inv);
+   }
+
    private ItemStack createHeadItem(OfflinePlayer op, String name, List<String> lore) {
       ItemStack item = new ItemStack(Material.PLAYER_HEAD);
       SkullMeta meta = (SkullMeta)item.getItemMeta();
@@ -621,5 +1176,113 @@ public class GUIManager {
       }
 
       return this.createItem(m, t, lore);
+   }
+
+   /** アイテムに整数の目印を付ける。押されたときに GUIListener がこれを読む。 */
+   private ItemStack tagInt(ItemStack item, NamespacedKey key, int value) {
+      ItemMeta meta = item.getItemMeta();
+      if (meta != null) {
+         meta.getPersistentDataContainer().set(key, PersistentDataType.INTEGER, value);
+         item.setItemMeta(meta);
+      }
+
+      return item;
+   }
+
+   /** アイテムに文字列の目印を付ける。押されたときに GUIListener がこれを読む。 */
+   private ItemStack tagString(ItemStack item, NamespacedKey key, String value) {
+      ItemMeta meta = item.getItemMeta();
+      if (meta != null) {
+         meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, value);
+         item.setItemMeta(meta);
+      }
+
+      return item;
+   }
+
+   /** アイテムを光らせる。エンチャントを付けずに見た目だけ変える（付与すると別物になる）。 */
+   private ItemStack glint(ItemStack item) {
+      ItemMeta meta = item.getItemMeta();
+      if (meta != null) {
+         meta.setEnchantmentGlintOverride(Boolean.TRUE);
+         item.setItemMeta(meta);
+      }
+
+      return item;
+   }
+
+   /** ロール一覧を ID 引きの Map にする。孤児（実在しない role_id）をはじく突き合わせ用。 */
+   private Map<Integer, NationRole> roleById(List<NationRole> roles) {
+      Map<Integer, NationRole> map = new HashMap<>();
+
+      for (NationRole role : roles) {
+         map.put(role.id(), role);
+      }
+
+      return map;
+   }
+
+   /**
+    * 国民の現在のロール。無役なら null。
+    *
+    * <p>{@link RoleManager#getRoleAssignments} は player_stats だけを見ているので、
+    * 削除済み・他国のロールを指す role_id（孤児）が混ざる。実在するロールに引けなければ
+    * 無役として扱う（権限判定側も同じ扱いなので、表示と実挙動がずれない）。
+    */
+   private NationRole currentRole(Map<UUID, Integer> assignments, Map<Integer, NationRole> validRoles, UUID member) {
+      Integer roleId = assignments.get(member);
+      return roleId == null ? null : validRoles.get(roleId);
+   }
+
+   /** ロールIDごとの割当人数。孤児は数えない。 */
+   private Map<Integer, Integer> countMembersByRole(int nationId, Map<Integer, NationRole> validRoles) {
+      Map<Integer, Integer> counts = new HashMap<>();
+
+      for (Integer roleId : this.plugin.getRoleManager().getRoleAssignments(nationId).values()) {
+         if (roleId != null && validRoles.containsKey(roleId)) {
+            counts.merge(roleId, 1, Integer::sum);
+         }
+      }
+
+      return counts;
+   }
+
+   /** そのロールが付いている国民の数。ロールが実在すると確認できている場合だけ使う（孤児は一致しない）。 */
+   private int countHolders(int nationId, int roleId) {
+      int count = 0;
+
+      for (Integer assigned : this.plugin.getRoleManager().getRoleAssignments(nationId).values()) {
+         if (assigned != null && assigned == roleId) {
+            count++;
+         }
+      }
+
+      return count;
+   }
+
+   /** ロールの権限を lore 1行分の日本語にまとめる。1つも無ければ「なし」。 */
+   private String permSummary(NationRole role) {
+      List<String> names = new ArrayList<>();
+
+      for (RolePermission perm : RolePermission.values()) {
+         if (role.has(perm)) {
+            names.add(perm.jp());
+         }
+      }
+
+      return names.isEmpty() ? "なし" : String.join("・", names);
+   }
+
+   /** 権限1つの説明。トグルの lore に出す。 */
+   private String permDescription(RolePermission perm) {
+      return switch (perm) {
+         case TREASURY_WITHDRAW -> "国のお金を引き出せる";
+         case INVITE -> "他のプレイヤーを国に招待できる";
+         case KICK -> "自分より下の序列の国民を除名できる";
+         case CLAIM -> "国の領土を広げられる";
+         case UNCLAIM -> "国の領土を手放せる";
+         case CONTAINER_ACCESS -> "領土内のチェストなどを開けられる";
+         case WAR_DECLARE -> "他国に宣戦布告できる";
+      };
    }
 }

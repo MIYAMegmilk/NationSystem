@@ -14,6 +14,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -108,5 +109,24 @@ public class CombatListener implements Listener {
       claimer.sendMessage(
          MiniMessage.miniMessage().deserialize("<gold>[討伐] 賞金 <white>" + String.format("%,.0f", bounty) + "円</white> を受け取りました。")
       );
+   }
+
+   /**
+    * ダメージを受けたら {@code /nation home} の詠唱をキャンセルする。
+    *
+    * <p>{@code ignoreCancelled = true} は外さないこと。domcore の DamageListener が
+    * ダメージを打ち消すことがあり、通っていないダメージで詠唱まで切れると理不尽になる。
+    */
+   @EventHandler(
+      ignoreCancelled = true
+   )
+   public void onHomeWarmupDamage(EntityDamageEvent event) {
+      if (!(event.getEntity() instanceof Player player)) {
+         return;
+      }
+
+      if (this.plugin.getNationManager().isHomeWarmingUp(player.getUniqueId())) {
+         this.plugin.getNationManager().cancelHomeWarmup(player.getUniqueId(), "ダメージを受けたため移動をキャンセルしました。");
+      }
    }
 }

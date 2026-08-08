@@ -3,6 +3,8 @@ package com.example.nationsystem.managers;
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.api.EconomyHook;
 import com.example.nationsystem.models.Nation;
+import com.example.nationsystem.models.RolePermission;
+import com.example.nationsystem.models.War;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -25,7 +27,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
 import org.bukkit.block.Block;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
@@ -41,7 +45,7 @@ public class NationManager {
    /**
     * プレイヤー -> 所属国ID のキャッシュ（未所属は -1）。
     * 領土内ではブロックを壊すたびに所属を引くため、毎回SELECTを投げると重い。
-    * 更新経路は joinNation / quitNation / deleteNation の3つだけなので、そこで必ず入れ替える。
+    * 更新経路は建国・加入（joinNation）・脱退や除名（detachMember）・解散（disbandInternal）だけなので、そこで必ず入れ替える。
     */
    private final Map<UUID, Integer> playerNationCache = new ConcurrentHashMap<>();
    /** 解散待ち。値は要求した時刻(ms)。{@link #DISBAND_CONFIRM_MILLIS} を過ぎたら無効。 */
@@ -63,6 +67,22 @@ public class NationManager {
    public final Map<UUID, Long> awaitingNexusMove = new ConcurrentHashMap<>();
    /** nexus 設置モードの有効時間。放置したまま普通に建築されると事故になるので短くしてある。 */
    public static final long NEXUS_MODE_MILLIS = 60000L;
+   /**
+    * {@code /nation home} の詠唱1件。
+    * 開始時刻をそのまま識別子（世代）に使う。切断→再ログインで詠唱をやり直したとき、
+    * 古い回の判定が後からテレポートを実行してしまうのを防ぐため。
+    */
+   public record HomeWarmup(long startedAt, Location origin) {
+   }
+
+   /** 詠唱中のプレイヤー -> その詠唱。永続化しないので、停止をまたいだテレポートは起きない。 */
+   public final Map<UUID, HomeWarmup> homeWarmups = new ConcurrentHashMap<>();
+   /** 詠唱の監視間隔（tick）。/hub /main /sigen と同じ 5 tick ごとに見る。 */
+   private static final long HOME_WARMUP_STEP_TICKS = 5L;
+   /** 監視1回あたりの想定経過時間(ms)。残り秒の表示が変わったかの判定にだけ使う。 */
+   private static final long HOME_WARMUP_STEP_MILLIS = HOME_WARMUP_STEP_TICKS * 50L;
+   /** これ以上動いたら詠唱をキャンセルする距離（ブロック）。視点を動かすだけなら許容する。 */
+   private static final double HOME_WARMUP_TOLERANCE = 0.5;
 
    public NationManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -82,22 +102,7 @@ public class NationManager {
          ResultSet rs = stmt.executeQuery(this.sql("SELECT * FROM {nations}"));
       ) {
          while (rs.next()) {
-            Location loc = new Location(Bukkit.getWorld(rs.getString("core_world")), rs.getInt("core_x"), rs.getInt("core_y"), rs.getInt("core_z"));
-            Nation n = new Nation(
-               rs.getInt("id"),
-               rs.getString("name"),
-               UUID.fromString(rs.getString("leader_uuid")),
-               LocalDateTime.parse(rs.getString("created_at")),
-               rs.getInt("level"),
-               loc,
-               rs.getInt("parent_nation_id"),
-               rs.getDouble("balance"),
-               rs.getDouble("debt"),
-               rs.getInt("war_wins"),
-               rs.getString("colonized_at") != null ? LocalDateTime.parse(rs.getString("colonized_at")) : null,
-               rs.getString("immune_until") != null ? LocalDateTime.parse(rs.getString("immune_until")) : null,
-               rs.getString("cap_warn_since") != null ? LocalDateTime.parse(rs.getString("cap_warn_since")) : null
-            );
+            Nation n = this.readNation(rs);
             this.cache.put(n.getId(), n);
             this.indexCore(n);
          }
@@ -105,6 +110,26 @@ public class NationManager {
          // ここで落ちると全国家がメモリに載らない。以後の操作が「国が存在しない」ように振る舞うので severe。
          this.plugin.getLogger().severe("国家データの読み込みに失敗しました。国家が存在しない状態で起動します: " + e.getMessage());
       }
+   }
+
+   /** {@code {nations}} の1行を {@link Nation} に組み立てる。{@link #load()} と {@link #reloadNation(int)} で共通。 */
+   private Nation readNation(ResultSet rs) throws SQLException {
+      Location loc = new Location(Bukkit.getWorld(rs.getString("core_world")), rs.getInt("core_x"), rs.getInt("core_y"), rs.getInt("core_z"));
+      return new Nation(
+         rs.getInt("id"),
+         rs.getString("name"),
+         UUID.fromString(rs.getString("leader_uuid")),
+         LocalDateTime.parse(rs.getString("created_at")),
+         rs.getInt("level"),
+         loc,
+         rs.getInt("parent_nation_id"),
+         rs.getDouble("balance"),
+         rs.getDouble("debt"),
+         rs.getInt("war_wins"),
+         rs.getString("colonized_at") != null ? LocalDateTime.parse(rs.getString("colonized_at")) : null,
+         rs.getString("immune_until") != null ? LocalDateTime.parse(rs.getString("immune_until")) : null,
+         rs.getString("cap_warn_since") != null ? LocalDateTime.parse(rs.getString("cap_warn_since")) : null
+      );
    }
 
    public boolean isPlayerInNation(Player player, int nationId) {
@@ -289,11 +314,11 @@ public class NationManager {
       }
    }
 
-   /** プレイヤーの所属国を書き換える。呼び出し側のトランザクションに相乗りする。 */
+   /** プレイヤーの所属国を書き換える。呼び出し側のトランザクションに相乗りする。ロールは持ち越さない（加入時は無役）。 */
    private void setPlayerNation(Connection conn, UUID uuid, int nationId) throws SQLException {
       try (
          PreparedStatement ps = conn.prepareStatement(
-            this.sql("INSERT INTO {player_stats} (uuid, nation_id, contribution) VALUES (?, ?, 0) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0")
+            this.sql("INSERT INTO {player_stats} (uuid, nation_id, contribution, role_id) VALUES (?, ?, 0, -1) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0, role_id = -1")
          );
       ) {
          ps.setString(1, uuid.toString());
@@ -352,7 +377,7 @@ public class NationManager {
          colony.setParentNationId(-1);
          colony.setColonizedAt(null);
          colony.setImmuneUntil(LocalDateTime.now().plusMinutes(this.plugin.getConfigManager().indepProtectionMinutes));
-         this.saveNationEconomicData(colony);
+         this.saveNationState(colony);
          Bukkit.broadcast(Component.text("【属領解放】 ", NamedTextColor.GOLD).append(Component.text(colony.getName() + " は独立を認められました。", NamedTextColor.WHITE)));
       }
    }
@@ -374,16 +399,26 @@ public class NationManager {
       }
    }
 
-   public void sendCitizenInvite(Player leader, Player target) {
-      Nation n = this.getNationByLeader(leader.getUniqueId());
-      if (n != null) {
-         this.citizenInvites.put(target.getUniqueId(), n.getId());
-         target.sendMessage(Component.text("════════════════════════════════════", NamedTextColor.DARK_GRAY));
-         target.sendMessage(Component.text(n.getName() + " から勧誘されました！", NamedTextColor.GOLD));
-         target.sendMessage(Component.text("チャットで 「はい」 または 「いいえ」 と打ってください。", NamedTextColor.WHITE));
-         target.sendMessage(Component.text("════════════════════════════════════", NamedTextColor.DARK_GRAY));
-         leader.sendMessage(Component.text(target.getName() + " を勧誘しました。", NamedTextColor.GREEN));
+   public void sendCitizenInvite(Player inviter, Player target) {
+      int nid = this.getPlayerNationId(inviter.getUniqueId());
+      Nation n = this.getNation(nid);
+      if (n == null) {
+         inviter.sendMessage(Component.text("国家に所属していません。", NamedTextColor.RED));
+         return;
       }
+
+      // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+      if (!this.plugin.getRoleManager().hasPermissionFresh(inviter.getUniqueId(), nid, RolePermission.INVITE)) {
+         inviter.sendMessage(Component.text("国民の勧誘権限がありません。", NamedTextColor.RED));
+         return;
+      }
+
+      this.citizenInvites.put(target.getUniqueId(), n.getId());
+      target.sendMessage(Component.text("════════════════════════════════════", NamedTextColor.DARK_GRAY));
+      target.sendMessage(Component.text(n.getName() + " から勧誘されました！", NamedTextColor.GOLD));
+      target.sendMessage(Component.text("チャットで 「はい」 または 「いいえ」 と打ってください。", NamedTextColor.WHITE));
+      target.sendMessage(Component.text("════════════════════════════════════", NamedTextColor.DARK_GRAY));
+      inviter.sendMessage(Component.text(target.getName() + " を勧誘しました。", NamedTextColor.GREEN));
    }
 
    public void handleInviteResponse(Player target, boolean accept) {
@@ -413,8 +448,14 @@ public class NationManager {
          Nation n = this.cache.get(id);
          if (n != null) {
             EconomyHook.getEconomy().withdrawPlayer(p, a);
-            n.setBalance(n.getBalance() + a);
-            this.saveNationEconomicData(n);
+            // 相対 SQL で足す。全列 UPDATE だと、古いキャッシュを持つ別サーバーの書き込みが
+            // 他サーバーの入出金を巻き戻す（lost update）。
+            if (!this.applyBalanceDelta(id, a)) {
+               // 国庫に入っていないのに所持金だけ減ると事故なので返す。
+               EconomyHook.getEconomy().depositPlayer(p, a);
+               p.sendMessage(Component.text("寄付処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+               return;
+            }
 
             try (
                Connection conn = this.plugin.getDatabaseManager().getConnection();
@@ -437,15 +478,20 @@ public class NationManager {
    public void withdrawFromTreasury(Player p, int id, double a) {
       Nation n = this.cache.get(id);
       if (n != null) {
-         if (!n.getLeaderUUID().equals(p.getUniqueId())) {
-            p.sendMessage(Component.text("国庫からの引き出しは国家代表のみ可能です。", NamedTextColor.RED));
+         // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+         if (!this.plugin.getRoleManager().hasPermissionFresh(p.getUniqueId(), id, RolePermission.TREASURY_WITHDRAW)) {
+            p.sendMessage(Component.text("国庫からの引き出し権限がありません。", NamedTextColor.RED));
          } else if (!isValidAmount(a)) {
             p.sendMessage(Component.text("無効な金額です。", NamedTextColor.RED));
          } else if (n.getBalance() < a) {
             p.sendMessage(Component.text("国庫の残高が不足しています。(現在国庫残高: " + String.format("%,.0f", n.getBalance()) + "円)", NamedTextColor.RED));
          } else {
-            n.setBalance(n.getBalance() - a);
-            this.saveNationEconomicData(n);
+            // 相対 SQL で引く（lost update 防止）。DB に書けたことを確認してから渡す。
+            if (!this.applyBalanceDelta(id, -a)) {
+               p.sendMessage(Component.text("引き出し処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+               return;
+            }
+
             EconomyHook.getEconomy().depositPlayer(p, a);
             p.sendMessage(Component.text("国庫から " + String.format("%,.0f", a) + "円 引き出しました。", NamedTextColor.GREEN));
             this.plugin.getLogManager().log(id, "ECON", p.getName() + " が国庫から " + String.format("%,.0f", a) + "円 引き出しました。");
@@ -466,8 +512,14 @@ public class NationManager {
             p.sendMessage(Component.text("所持金不足", NamedTextColor.RED));
          } else {
             EconomyHook.getEconomy().withdrawPlayer(p, act);
-            n.setDebt(n.getDebt() - act);
-            this.saveNationEconomicData(n);
+            // 相対 SQL で減らす（lost update 防止）。
+            if (!this.applyDebtDelta(id, -act)) {
+               // 借金が減っていないのに所持金だけ減ると事故なので返す。
+               EconomyHook.getEconomy().depositPlayer(p, act);
+               p.sendMessage(Component.text("返済処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+               return;
+            }
+
             p.sendMessage(Component.text(act + "円 返済しました。", NamedTextColor.GREEN));
          }
       } else {
@@ -477,51 +529,76 @@ public class NationManager {
 
    public void upgradeNation(Player l) {
       Nation n = this.getNationByLeader(l.getUniqueId());
-      if (n != null && n.getParentNationId() == -1) {
-         int next = n.getLevel() + 1;
-         if (next > 10) {
-            l.sendMessage(Component.text("既に最大レベルに達しています。", NamedTextColor.RED));
-         } else {
-            int members = this.getMemberCount(n.getId());
-            int currentCap = 5 + Math.max(0, members - 1);
-            if (currentCap > 10) {
-               currentCap = 10;
-            }
-
-            if (next > currentCap) {
-               l.sendMessage(Component.text("現在、国民数不足によりレベル上限が制限されています。国民を勧誘して上限を解放してください。(現在上限: Lv." + currentCap + ")", NamedTextColor.RED));
-            } else {
-               double cost = this.plugin.getConfigManager().getLevelUpCost(next);
-               if (n.getBalance() < cost) {
-                  l.sendMessage(Component.text("国庫資金不足！", NamedTextColor.RED));
-               } else {
-                  n.setBalance(n.getBalance() - cost);
-                  n.setLevel(next);
-                  this.saveNationEconomicData(n);
-
-                  try (
-                     Connection conn = this.plugin.getDatabaseManager().getConnection();
-                     PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET level = ? WHERE id = ?"));
-                  ) {
-                     ps.setInt(1, next);
-                     ps.setInt(2, n.getId());
-                     ps.executeUpdate();
-                  } catch (SQLException var16) {
-                     this.plugin.getLogger().warning("NationManager: " + var16.getMessage());
-                  }
-
-                  // レベルアップで領土は広がらない。上限が増えるだけで、実際に取るのは /nation claim。
-                  int max = this.getMaxChunks(n);
-                  int owned = this.plugin.getTerritoryManager().getChunkCount(n.getId());
-                  l.sendMessage(Component.text("レベル Lv." + next + " にアップ！", NamedTextColor.GREEN));
-                  l.sendMessage(
-                     Component.text("領有できるチャンクの上限が " + max + " になりました。（現在 " + owned + " / " + max + "）", NamedTextColor.AQUA)
-                  );
-                  l.sendMessage(Component.text("領土を広げるには、広げたいチャンクに立って /nation claim を実行してください。", NamedTextColor.GRAY));
-               }
-            }
-         }
+      if (n == null) {
+         // 以前はここで無言で return しており、コマンドが壊れているようにしか見えなかった。
+         l.sendMessage(Component.text("レベルアップは国家の代表のみが実行できます。", NamedTextColor.RED));
+         return;
       }
+
+      if (n.getParentNationId() != -1) {
+         l.sendMessage(Component.text("属領は独立するまでレベルアップできません。", NamedTextColor.RED));
+         return;
+      }
+
+      // 別サーバーで直前にレベルが上がっていると、古いキャッシュから計算した next で
+      // 巻き戻し＋二重課金になる。判定の前に DB の最新値へ合わせる。
+      Nation reloaded = this.reloadNation(n.getId());
+      if (reloaded == null) {
+         l.sendMessage(Component.text("国家のデータを読み直せませんでした。時間をおいて試してください。", NamedTextColor.RED));
+         return;
+      }
+
+      n = reloaded;
+      int next = n.getLevel() + 1;
+      if (next > 10) {
+         l.sendMessage(Component.text("既に最大レベルに達しています。", NamedTextColor.RED));
+         return;
+      }
+
+      int members = this.getMemberCount(n.getId());
+      int currentCap = 5 + Math.max(0, members - 1);
+      if (currentCap > 10) {
+         currentCap = 10;
+      }
+
+      if (next > currentCap) {
+         l.sendMessage(Component.text("現在、国民数不足によりレベル上限が制限されています。国民を勧誘して上限を解放してください。(現在上限: Lv." + currentCap + ")", NamedTextColor.RED));
+         return;
+      }
+
+      double cost = this.plugin.getConfigManager().getLevelUpCost(next);
+      if (n.getBalance() < cost) {
+         l.sendMessage(Component.text("国庫資金不足！", NamedTextColor.RED));
+         return;
+      }
+
+      // 費用は相対 SQL で引き、レベルは単独 UPDATE で書く。メモリ上の Nation から
+      // 全列を書き戻すと、古いキャッシュを持つ別サーバーの書き込みが他鯖のレベル・国庫を
+      // 巻き戻す（lost update）。hub で上げたレベルが main で消えるのはこれが原因だった。
+      if (!this.applyBalanceDelta(n.getId(), -cost)) {
+         l.sendMessage(Component.text("レベルアップ処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+         return;
+      }
+
+      if (!this.setLevelAbsolute(n.getId(), next)) {
+         // 費用だけ引けてレベルが書けなかったときは返金する。片方だけ通すと丸損になる。
+         this.applyBalanceDelta(n.getId(), cost);
+         l.sendMessage(Component.text("レベルアップ処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+         return;
+      }
+
+      // applyBalanceDelta / setLevelAbsolute の reload で cache のオブジェクトは
+      // 差し替わっているので、表示は取り直した最新値で行う。
+      Nation updated = this.getNation(n.getId());
+
+      // レベルアップで領土は広がらない。上限が増えるだけで、実際に取るのは /nation claim。
+      int max = this.getMaxChunks(updated != null ? updated : n);
+      int owned = this.plugin.getTerritoryManager().getChunkCount(n.getId());
+      l.sendMessage(Component.text("レベル Lv." + next + " にアップ！", NamedTextColor.GREEN));
+      l.sendMessage(
+         Component.text("領有できるチャンクの上限が " + max + " になりました。（現在 " + owned + " / " + max + "）", NamedTextColor.AQUA)
+      );
+      l.sendMessage(Component.text("領土を広げるには、広げたいチャンクに立って /nation claim を実行してください。", NamedTextColor.GRAY));
    }
 
    /**
@@ -553,89 +630,454 @@ public class NationManager {
       if (n != null) {
          if (n.getDebt() > 0.0) {
             l.sendMessage(Component.text("借金が残っているため、完済するまで国家を解散できません。", NamedTextColor.RED));
+         } else if (!this.disbandInternal(n, l.getName())) {
+            l.sendMessage(Component.text("国家の解散に失敗しました。時間をおいて試すか、管理者に連絡してください。", NamedTextColor.RED));
          } else {
-            // 解散は3つのテーブルにまたがる。素で流すと途中で落ちたときに
-            // 「国は消えたが国民の所属と領土は残っている」状態ができるので、まとめて取り消せるようにする。
-            List<UUID> formerMembers = this.getNationMembers(n.getId());
-            boolean done = this.plugin.getDatabaseManager().inTransaction("国家 " + n.getId() + " の解散", conn -> {
-               try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {nations} WHERE id = ?"))) {
-                  ps.setInt(1, n.getId());
-                  ps.executeUpdate();
-               }
-
-               try (PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0 WHERE nation_id = ?"))) {
-                  ps.setInt(1, n.getId());
-                  ps.executeUpdate();
-               }
-
-               this.plugin.getTerritoryManager().deleteTerritoryOf(conn, n.getId());
-            });
-
-            if (!done) {
-               l.sendMessage(Component.text("国家の解散に失敗しました。時間をおいて試すか、管理者に連絡してください。", NamedTextColor.RED));
-               return;
-            }
-
-            // コミットが通ってからメモリを合わせる。先に消すと、失敗したときに DB と食い違う。
-            for (UUID member : formerMembers) {
-               this.playerNationCache.put(member, -1);
-            }
-
-            this.plugin.getTerritoryManager().forgetTerritoryOf(n.getId());
-            this.removeCoreBlock(n);
-            this.unindexCore(n);
-            this.cache.remove(n.getId());
             l.sendMessage(Component.text("国家を解散しました。", NamedTextColor.YELLOW));
          }
       }
    }
 
    /**
-    * 国家の可変データを書き戻す。
+    * 管理者用の強制解散。借金チェックを行わない。
     *
-    * <p><b>{@code level} を含めているのは意図的。</b>以前はこの UPDATE に level が無く、
-    * 国民数不足による強制降格（{@code startCapCheckTask}）が永続化されないため、
-    * 再起動するとレベルだけ元に戻り、起動のたびに再警告 → 再降格を繰り返していた。
-    * キャッシュ側の値が常に正なので、ここでまとめて書く。
+    * <p>交戦中は拒否する。ただし WarManager の戦争一覧は鯖ごとのメモリなので、
+    * この鯖から見えない戦争までは検出できない（設計書の残リスク）。
+    *
+    * @return 失敗理由の文言。成功なら null
     */
-   public void saveNationEconomicData(Nation n) {
+   public String adminDisband(CommandSender actor, int nationId) {
+      Nation n = this.cache.get(nationId);
+      if (n == null) {
+         return "その国家は存在しません。";
+      }
+
+      War war = this.plugin.getWarManager().getWarAsMember(nationId);
+      if (war != null && war.getStatus() != War.WarStatus.ENDED) {
+         return "国家「" + n.getName() + "」は交戦中のため解散できません。先に戦争を終了してください。";
+      }
+
+      String name = n.getName();
+      if (!this.disbandInternal(n, actor.getName())) {
+         return "国家「" + name + "」の解散に失敗しました。コンソールのログを確認してください。";
+      }
+
+      // deleteNation は nation_logs を消さないので、解散後もこの行は監査の手掛かりとして残る。
+      this.plugin.getLogManager().log(nationId, "ADMIN", actor.getName() + " が強制解散。");
+      return null;
+   }
+
+   /**
+    * 解散の本体。通常解散（{@link #deleteNation}）と強制解散（{@link #adminDisband}）で共通。
+    * 借金の有無や交戦中かどうかの判定は呼び出し側が行う。
+    *
+    * <p>従来は nations / player_stats / territory しか片付けておらず、解散した国を親に持つ
+    * 属領が「消えた親」を参照し続けて独立操作が永久に無反応になる等の穴があった。
+    * 属領の親ID解除・連合の加盟行・講和待ちの後始末も同一トランザクションで行う。
+    * 素で流すと途中で落ちたときに「国は消えたが所属と領土は残っている」状態ができる。
+    *
+    * @return コミットできたら true
+    */
+   private boolean disbandInternal(Nation n, String actorName) {
+      List<UUID> formerMembers = this.getNationMembers(n.getId());
+      boolean done = this.plugin.getDatabaseManager().inTransaction("国家 " + n.getId() + " の解散", conn -> {
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {nations} WHERE id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.executeUpdate();
+         }
+
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0, role_id = -1 WHERE nation_id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.executeUpdate();
+         }
+
+         // ロール定義。残すと ID が再利用されたときに別の国へ古いロールが現れる。
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {nation_roles} WHERE nation_id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.executeUpdate();
+         }
+
+         this.plugin.getTerritoryManager().deleteTerritoryOf(conn, n.getId());
+
+         // この国を親に持つ属領を独立扱いにする。残すと消えた親を指し続ける。
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET parent_nation_id = -1 WHERE parent_nation_id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.executeUpdate();
+         }
+
+         // 連合の加盟行。残すと消えた国が加盟国として数えられ続ける。
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {alliance_members} WHERE nation_id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.executeUpdate();
+         }
+
+         // 講和待ち。勝者側・敗者側のどちらにいても、国が消えれば無効。
+         try (PreparedStatement ps = conn.prepareStatement(this.sql("DELETE FROM {pending_treaties} WHERE winner_id = ? OR loser_id = ?"))) {
+            ps.setInt(1, n.getId());
+            ps.setInt(2, n.getId());
+            ps.executeUpdate();
+         }
+      });
+
+      if (!done) {
+         return false;
+      }
+
+      // コミットが通ってからメモリを合わせる。先に消すと、失敗したときに DB と食い違う。
+      for (UUID member : formerMembers) {
+         this.playerNationCache.put(member, -1);
+      }
+
+      this.plugin.getRoleManager().invalidateNation(n.getId());
+
+      for (Nation colony : this.getColonies(n.getId())) {
+         colony.setParentNationId(-1);
+      }
+
+      this.plugin.getTerritoryManager().forgetTerritoryOf(n.getId());
+      this.removeCoreBlock(n);
+      this.unindexCore(n);
+      this.cache.remove(n.getId());
+      // alliance_members はこの鯖の AllianceManager のキャッシュにも載っているので、読み直して合わせる。
+      this.plugin.getAllianceManager().load();
+      this.plugin.getLogger().info("国家「" + n.getName() + "」(ID: " + n.getId() + ") を解散しました（実行: " + actorName + "）。");
+      return true;
+   }
+
+   /**
+    * 管理者が代表を交代させる。対象はオフラインでもよい。
+    *
+    * @return 失敗理由の文言。成功なら null
+    */
+   public String adminSetLeader(int nationId, UUID newLeader) {
+      Nation n = this.cache.get(nationId);
+      if (n == null) {
+         return "その国家は存在しません。";
+      }
+
+      // 所属確認はキャッシュではなく DB を見る（別サーバーで加入した直後でも通るように）。
+      if (!this.getNationMembers(nationId).contains(newLeader)) {
+         return "そのプレイヤーは国家「" + n.getName() + "」の国民ではありません。";
+      }
+
+      if (n.getLeaderUUID().equals(newLeader)) {
+         return "そのプレイヤーは既に国家「" + n.getName() + "」の代表です。";
+      }
+
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET leader_uuid = ? WHERE id = ?"));
+      ) {
+         ps.setString(1, newLeader.toString());
+         ps.setInt(2, nationId);
+         if (ps.executeUpdate() == 0) {
+            return "国家「" + n.getName() + "」の行が DB に見つかりませんでした。";
+         }
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家 " + nationId + " の代表交代に失敗しました: " + e.getMessage());
+         return "代表の交代に失敗しました。時間をおいて試してください。";
+      }
+
+      // Nation.leaderUUID は final なので、DB から読み直してオブジェクトごと差し替える。
+      this.reloadNation(nationId);
+      return null;
+   }
+
+   /**
+    * 国家の低頻度な状態列を書き戻す。対象は parent_nation_id / colonized_at /
+    * immune_until / cap_warn_since のみ。
+    *
+    * <p><b>{@code level}・{@code balance}・{@code debt} は意図的に書かない。</b>
+    * 3サーバーが同じ DB を共有しているのに cache は起動時にしか読まれないため、
+    * メモリ上の Nation から全列を UPDATE すると、古いキャッシュを持つ鯖の書き込みが
+    * 他鯖のレベルアップや入出金を丸ごと巻き戻していた（lost update）。
+    * 金額は {@link #applyBalanceDelta} / {@link #applyDebtDelta}、レベルは
+    * {@link #setLevelAbsolute} の単独 UPDATE を使うこと。
+    *
+    * <p>ここに残した4列の lost update は頻度が低く金銭被害にならないため許容している
+    * （設計書 2026-08-07 の残リスク）。
+    */
+   public void saveNationState(Nation n) {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          PreparedStatement ps = conn.prepareStatement(
-            this.sql("UPDATE {nations} SET level = ?, balance = ?, debt = ?, parent_nation_id = ?, colonized_at = ?, immune_until = ?, cap_warn_since = ? WHERE id = ?")
+            this.sql("UPDATE {nations} SET parent_nation_id = ?, colonized_at = ?, immune_until = ?, cap_warn_since = ? WHERE id = ?")
          );
       ) {
-         ps.setInt(1, n.getLevel());
-         ps.setDouble(2, n.getBalance());
-         ps.setDouble(3, n.getDebt());
-         ps.setInt(4, n.getParentNationId());
-         ps.setString(5, n.getColonizedAt() != null ? n.getColonizedAt().toString() : null);
-         ps.setString(6, n.getImmuneUntil() != null ? n.getImmuneUntil().toString() : null);
-         ps.setString(7, n.getCapWarnSince() != null ? n.getCapWarnSince().toString() : null);
-         ps.setInt(8, n.getId());
+         ps.setInt(1, n.getParentNationId());
+         ps.setString(2, n.getColonizedAt() != null ? n.getColonizedAt().toString() : null);
+         ps.setString(3, n.getImmuneUntil() != null ? n.getImmuneUntil().toString() : null);
+         ps.setString(4, n.getCapWarnSince() != null ? n.getCapWarnSince().toString() : null);
+         ps.setInt(5, n.getId());
          ps.executeUpdate();
       } catch (SQLException e) {
          this.plugin.getLogger().warning("国家 " + n.getId() + " のデータ保存に失敗しました: " + e.getMessage());
       }
    }
 
+   /**
+    * DB から1国だけ読み直してキャッシュを差し替える。
+    *
+    * <p>cache は起動時の {@link #load()} でしか埋まらず、他サーバーの変更が見えない。
+    * 金額・レベルを書いた直後は必ずこれで手元を最新に合わせ、古い値のまま次の書き込みをして
+    * 他鯖の変更を巻き戻す（lost update）のを防ぐ。
+    *
+    * <p>差し替えなのでオブジェクトごと変わる。呼んだあとは手元の Nation 参照を使い回さず、
+    * {@link #getNation(int)} で取り直すこと。
+    *
+    * @return 最新の Nation。行が消えていたら cache から除いて null。読み直せなかったら手元の値
+    */
+   public Nation reloadNation(int id) {
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT * FROM {nations} WHERE id = ?"));
+      ) {
+         ps.setInt(1, id);
+         ResultSet rs = ps.executeQuery();
+         if (!rs.next()) {
+            // 別サーバーで解散済み。持ち続けると消えた国へ書き込み続ける。
+            Nation stale = this.cache.remove(id);
+            if (stale != null) {
+               this.unindexCore(stale);
+            }
+
+            return null;
+         }
+
+         Nation fresh = this.readNation(rs);
+         Nation stale = this.cache.put(id, fresh);
+         if (stale != null) {
+            // 別サーバーでコアが移設されていることもあるので、索引も張り替える。
+            this.unindexCore(stale);
+         }
+
+         this.indexCore(fresh);
+         return fresh;
+      } catch (SQLException e) {
+         // 読めなかったときにキャッシュまで消すと国そのものが見えなくなるので、手元の値で耐える。
+         this.plugin.getLogger().warning("国家 " + id + " の再読み込みに失敗しました: " + e.getMessage());
+         return this.cache.get(id);
+      }
+   }
+
+   /**
+    * 国庫へ差分を加える（負なら引く）。
+    *
+    * <p>「setBalance してから全列 UPDATE」だと、古いキャッシュを持つ別サーバーの書き込みが
+    * 他鯖の入出金を巻き戻す（lost update）。相対 SQL（{@code SET balance = balance + ?}）なら
+    * どのサーバーから書いても合計が合う。書いた直後に {@link #reloadNation(int)} で
+    * 手元のキャッシュを最新へ合わせる。
+    *
+    * @return UPDATE が1行に効いたら true
+    */
+   public boolean applyBalanceDelta(int nationId, double delta) {
+      return this.updateNationDouble(nationId, "balance = balance + ?", delta, "国庫の増減");
+   }
+
+   /** 借金へ差分を加える（負なら返済）。相対 SQL にする理由は {@link #applyBalanceDelta} と同じ。 */
+   public boolean applyDebtDelta(int nationId, double delta) {
+      return this.updateNationDouble(nationId, "debt = debt + ?", delta, "借金の増減");
+   }
+
+   /**
+    * 国庫を絶対値で設定する。管理者コマンド専用。
+    * 通常の入出金で使うと相対 SQL の意味が無くなるので、必ず {@link #applyBalanceDelta} を使うこと。
+    */
+   public boolean setBalanceAbsolute(int nationId, double value) {
+      return this.updateNationDouble(nationId, "balance = ?", value, "国庫の設定");
+   }
+
+   /** 借金を絶対値で設定する。管理者コマンド専用。 */
+   public boolean setDebtAbsolute(int nationId, double value) {
+      return this.updateNationDouble(nationId, "debt = ?", value, "借金の設定");
+   }
+
+   /**
+    * レベルを単独 UPDATE で書く。
+    *
+    * <p>{@link #saveNationState} が level を書かないのは、全列一括だと別サーバーで行った
+    * レベルアップを巻き戻す（lost update）ため。レベルの変更は必ずここを通す。
+    *
+    * @return UPDATE が1行に効いたら true
+    */
+   public boolean setLevelAbsolute(int nationId, int level) {
+      boolean changed;
+
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET level = ? WHERE id = ?"));
+      ) {
+         ps.setInt(1, level);
+         ps.setInt(2, nationId);
+         changed = ps.executeUpdate() > 0;
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家 " + nationId + " のレベル設定に失敗しました: " + e.getMessage());
+         return false;
+      }
+
+      // 書いた直後に読み直し、他サーバーの変更も含めた最新値へキャッシュを合わせる。
+      this.reloadNation(nationId);
+      return changed;
+   }
+
+   /** 金額列の更新の共通部。setClause には定数文字列だけを渡すこと（外部入力を混ぜない）。 */
+   private boolean updateNationDouble(int nationId, String setClause, double value, String what) {
+      boolean changed;
+
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {nations} SET " + setClause + " WHERE id = ?"));
+      ) {
+         ps.setDouble(1, value);
+         ps.setInt(2, nationId);
+         changed = ps.executeUpdate() > 0;
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家 " + nationId + " の" + what + "に失敗しました: " + e.getMessage());
+         return false;
+      }
+
+      // 書いた直後に読み直し、他サーバーの変更も含めた最新値へキャッシュを合わせる。
+      this.reloadNation(nationId);
+      return changed;
+   }
+
+   /**
+    * 自分の意思で国を脱退する。
+    *
+    * <p>以前は「未所属」も「代表なので抜けられない」も<b>無言で無視</b>していたため、
+    * プレイヤーからはコマンドが壊れているようにしか見えなかった。理由を必ず返す。
+    */
    public void quitNation(Player p) {
       int nid = this.getPlayerNationId(p.getUniqueId());
-      if (nid != -1) {
-         Nation n = this.cache.get(nid);
-         if (n == null || !n.getLeaderUUID().equals(p.getUniqueId())) {
-            try (
-               Connection conn = this.plugin.getDatabaseManager().getConnection();
-               PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0 WHERE uuid = ?"));
-            ) {
-               ps.setString(1, p.getUniqueId().toString());
-               ps.executeUpdate();
-               this.playerNationCache.put(p.getUniqueId(), -1);
-               p.sendMessage(Component.text("脱退しました。", NamedTextColor.YELLOW));
-               this.checkCapOnMemberChange(nid);
-            } catch (SQLException var12) {
-               this.plugin.getLogger().warning("NationManager: " + var12.getMessage());
-            }
+      if (nid == -1) {
+         p.sendMessage(Component.text("あなたはどの国家にも所属していません。", NamedTextColor.RED));
+         return;
+      }
+
+      Nation n = this.cache.get(nid);
+      if (n != null && n.getLeaderUUID().equals(p.getUniqueId())) {
+         p.sendMessage(Component.text("代表は脱退できません。国家を解散するか、先に代表を交代してください。", NamedTextColor.RED));
+         return;
+      }
+
+      String nationName = n != null ? n.getName() : "国家";
+      if (!this.detachMember(p.getUniqueId(), nid)) {
+         p.sendMessage(Component.text("脱退処理に失敗しました。時間をおいて試してください。", NamedTextColor.RED));
+         return;
+      }
+
+      p.sendMessage(Component.text("国家「" + nationName + "」を脱退しました。", NamedTextColor.YELLOW));
+      this.notifyNationMembers(nid, Component.text("[脱退] " + p.getName() + " が国家を脱退しました。", NamedTextColor.YELLOW), p.getUniqueId());
+      this.plugin.getLogManager().log(nid, "JOIN", p.getName() + " が脱退。");
+      this.checkCapOnMemberChange(nid);
+   }
+
+   /**
+    * 国民を除名する。実行できるのは除名権限を持つ国民（代表は常に持つ）。
+    *
+    * <p>対象はオフラインでもよい（名前でその国の国民一覧から引く）。
+    *
+    * @return 失敗した理由の文言。成功したら null
+    */
+   public String kickMember(Player actor, String targetName) {
+      int nid = this.getPlayerNationId(actor.getUniqueId());
+      Nation n = this.getNation(nid);
+      if (n == null) {
+         return "国家に所属していません。";
+      }
+
+      // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+      if (!this.plugin.getRoleManager().hasPermissionFresh(actor.getUniqueId(), nid, RolePermission.KICK)) {
+         return "国民の除名権限がありません。";
+      }
+
+      if (targetName == null || targetName.isBlank()) {
+         return "除名する国民の名前を指定してください。（/nation kick <名前>）";
+      }
+
+      UUID targetUuid = null;
+      String resolvedName = targetName;
+
+      for (UUID member : this.getNationMembers(n.getId())) {
+         String name = Bukkit.getOfflinePlayer(member).getName();
+         if (name != null && name.equalsIgnoreCase(targetName)) {
+            targetUuid = member;
+            resolvedName = name;
+            break;
+         }
+      }
+
+      if (targetUuid == null) {
+         return "「" + targetName + "」は国家「" + n.getName() + "」の国民ではありません。";
+      }
+
+      if (targetUuid.equals(actor.getUniqueId())) {
+         return "自分を除名することはできません。国家を解散する場合は管理メニューから行ってください。";
+      }
+
+      if (n.getLeaderUUID().equals(targetUuid)) {
+         return "国家代表を除名することはできません。";
+      }
+
+      // 序列は代表以外にだけ適用する（getRolePriority は代表でも 0 を返すため、代表を通すには除外が要る）。
+      if (!n.getLeaderUUID().equals(actor.getUniqueId())
+         && this.plugin.getRoleManager().getRolePriority(nid, actor.getUniqueId()) <= this.plugin.getRoleManager().getRolePriority(nid, targetUuid)) {
+         return "自分と同格以上の国民は除名できません。";
+      }
+
+      if (!this.detachMember(targetUuid, n.getId())) {
+         return "除名処理に失敗しました。時間をおいて試してください。";
+      }
+
+      actor.sendMessage(Component.text(resolvedName + " を国家「" + n.getName() + "」から除名しました。", NamedTextColor.YELLOW));
+
+      Player target = Bukkit.getPlayer(targetUuid);
+      if (target != null) {
+         target.sendMessage(
+            Component.text("国家「" + n.getName() + "」から除名されました。", NamedTextColor.RED).decorate(TextDecoration.BOLD)
+         );
+      }
+
+      this.notifyNationMembers(
+         n.getId(), Component.text("[除名] " + resolvedName + " が国家から除名されました。", NamedTextColor.YELLOW), actor.getUniqueId()
+      );
+      this.plugin.getLogManager().log(n.getId(), "JOIN", resolvedName + " を除名（実行: " + actor.getName() + "）。");
+      this.checkCapOnMemberChange(n.getId());
+      return null;
+   }
+
+   /**
+    * 所属を外して貢献度とロールをリセットする。脱退・除名・管理者の強制除名（/n admin member remove）で共通。
+    *
+    * @return 書き込めたら true
+    */
+   public boolean detachMember(UUID uuid, int nationId) {
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("UPDATE {player_stats} SET nation_id = -1, contribution = 0, role_id = -1 WHERE uuid = ?"));
+      ) {
+         ps.setString(1, uuid.toString());
+         ps.executeUpdate();
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("国家 " + nationId + " からの所属解除に失敗しました (" + uuid + "): " + e.getMessage());
+         return false;
+      }
+
+      // DB が通ってからキャッシュを合わせる。逆にすると失敗時に DB と食い違う。
+      this.playerNationCache.put(uuid, -1);
+      this.plugin.getRoleManager().invalidatePlayer(uuid);
+      return true;
+   }
+
+   /** その国のオンライン国民へ通知する。{@code except} は除外する（本人には別の文面を出すため）。 */
+   private void notifyNationMembers(int nationId, Component message, UUID except) {
+      for (Player member : Bukkit.getOnlinePlayers()) {
+         if (except != null && member.getUniqueId().equals(except)) {
+            continue;
+         }
+
+         if (this.isPlayerInNation(member, nationId)) {
+            member.sendMessage(message);
          }
       }
    }
@@ -652,7 +1094,7 @@ public class NationManager {
          if (n.getLevel() > currentCap) {
             if (n.getCapWarnSince() == null) {
                n.setCapWarnSince(LocalDateTime.now());
-               this.saveNationEconomicData(n);
+               this.saveNationState(n);
                Player leader = Bukkit.getPlayer(n.getLeaderUUID());
                if (leader != null) {
                   leader.sendMessage(
@@ -666,7 +1108,7 @@ public class NationManager {
             }
          } else if (n.getCapWarnSince() != null) {
             n.setCapWarnSince(null);
-            this.saveNationEconomicData(n);
+            this.saveNationState(n);
             Player leader = Bukkit.getPlayer(n.getLeaderUUID());
             if (leader != null) {
                leader.sendMessage(Component.text("[情報] 国民数が戻ったため、領土縮小の警告は解除されました。", NamedTextColor.GREEN));
@@ -680,7 +1122,9 @@ public class NationManager {
          .runTaskTimer(
             this.plugin,
             () -> {
-               for (Nation n : this.cache.values()) {
+               // setLevelAbsolute の reload は行が消えていると cache から remove するため、
+               // cache.values() を直接回すと ConcurrentModificationException になりうる。写しを回す。
+               for (Nation n : new ArrayList<>(this.cache.values())) {
                   int members = this.getMemberCount(n.getId());
                   int currentCap = 5 + Math.max(0, members - 1);
                   if (currentCap > 10) {
@@ -690,7 +1134,7 @@ public class NationManager {
                   if (n.getLevel() > currentCap) {
                      if (n.getCapWarnSince() == null) {
                         n.setCapWarnSince(LocalDateTime.now());
-                        this.saveNationEconomicData(n);
+                        this.saveNationState(n);
                         Player leader = Bukkit.getPlayer(n.getLeaderUUID());
                         if (leader != null) {
                            leader.sendMessage(
@@ -707,11 +1151,16 @@ public class NationManager {
                         // 領土が手動 claim になった今それをやると、自分で選んで取った土地が
                         // 全部消えてコア中心の正方形に置き換わってしまう。
                         // 上限を超えている間は claim ができなくなるだけにする。
-                        n.setLevel(currentCap);
+                        //
+                        // 警告解除を先に書く。setLevelAbsolute の reload が DB から読み直すので、
+                        // 順序を逆にすると cap_warn_since が古い値へ戻ってしまう。
                         n.setCapWarnSince(null);
-                        this.saveNationEconomicData(n);
+                        this.saveNationState(n);
+                        this.setLevelAbsolute(n.getId(), currentCap);
 
-                        int max = this.getMaxChunks(n);
+                        // reload で cache のオブジェクトは差し替わっている。表示は最新値から。
+                        Nation updated = this.getNation(n.getId());
+                        int max = this.getMaxChunks(updated != null ? updated : n);
                         int owned = this.plugin.getTerritoryManager().getChunkCount(n.getId());
                         Bukkit.broadcast(
                            Component.text(
@@ -731,7 +1180,7 @@ public class NationManager {
                      }
                   } else if (n.getCapWarnSince() != null) {
                      n.setCapWarnSince(null);
-                     this.saveNationEconomicData(n);
+                     this.saveNationState(n);
                      Player leader = Bukkit.getPlayer(n.getLeaderUUID());
                      if (leader != null) {
                         leader.sendMessage(Component.text("[情報] 国民数が戻ったため、領土縮小の警告は解除されました。", NamedTextColor.GREEN));
@@ -941,6 +1390,151 @@ public class NationManager {
    }
 
    /**
+    * {@code /nation home} の詠唱を始める。
+    *
+    * <p>行き先はここでは覚えない。詠唱中に nexus でコアが動くことがあるので、
+    * 完了時にその時点のコア位置から取り直す。
+    */
+   public void startHomeWarmup(Player player) {
+      if (this.isHomeWarmingUp(player.getUniqueId())) {
+         player.sendMessage(Component.text("すでに移動待機中です。", NamedTextColor.YELLOW));
+         return;
+      }
+
+      int seconds = this.plugin.getConfigManager().homeWarmupSeconds;
+      this.homeWarmups.put(player.getUniqueId(), new HomeWarmup(System.currentTimeMillis(), player.getLocation()));
+      player.sendMessage(Component.text("[移動] " + seconds + " 秒後に国家の中心へ移動します。それまで動かないでください。", NamedTextColor.AQUA));
+      player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_HARP, 1.0F, 1.0F);
+   }
+
+   /**
+    * 詠唱を打ち切る。
+    *
+    * @param reason 本人に見せる理由。null なら黙って消す（オフラインなど）
+    */
+   public void cancelHomeWarmup(UUID uuid, String reason) {
+      if (this.homeWarmups.remove(uuid) == null) {
+         return;
+      }
+
+      Player player = Bukkit.getPlayer(uuid);
+      if (player != null && reason != null) {
+         player.sendMessage(Component.text("[移動] " + reason, NamedTextColor.RED));
+         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.7F, 0.6F);
+      }
+   }
+
+   public boolean isHomeWarmingUp(UUID uuid) {
+      return this.homeWarmups.containsKey(uuid);
+   }
+
+   /**
+    * 詠唱を 5 tick ごとに見張る。
+    *
+    * <p>判定の順序は変えないこと。特に<b>ワールドの変化は距離の判定より前</b>に置く。
+    * 別ワールド同士の {@link Location#distance} は IllegalArgumentException を投げるため。
+    * 完了判定を tick の数ではなく実時間で行っているので、サーバーが止まっている間に
+    * 詠唱が進んでしまうこともない。
+    */
+   public void startHomeWarmupTask() {
+      Bukkit.getScheduler()
+         .runTaskTimer(
+            this.plugin,
+            () -> {
+               long now = System.currentTimeMillis();
+               long totalMillis = this.plugin.getConfigManager().homeWarmupSeconds * 1000L;
+
+               for (Map.Entry<UUID, HomeWarmup> entry : this.homeWarmups.entrySet()) {
+                  UUID uuid = entry.getKey();
+                  HomeWarmup warmup = entry.getValue();
+
+                  // 自分より新しい詠唱に置き換わっていたら、この回は黙って降りる
+                  HomeWarmup latest = this.homeWarmups.get(uuid);
+                  if (latest == null || latest.startedAt() != warmup.startedAt()) {
+                     continue;
+                  }
+
+                  Player player = Bukkit.getPlayer(uuid);
+                  if (player == null || !player.isOnline()) {
+                     // 切断の後始末はここで吸収する（PlayerQuitEvent は使わない）
+                     this.homeWarmups.remove(uuid, warmup);
+                     continue;
+                  }
+
+                  Location origin = warmup.origin();
+                  Location here = player.getLocation();
+                  // ワールド判定は距離判定より必ず前に置く（異世界間の距離は取れない）
+                  if (origin.getWorld() == null || here.getWorld() == null || !here.getWorld().equals(origin.getWorld())) {
+                     this.cancelHomeWarmup(uuid, "ワールドが変わったため移動をキャンセルしました。");
+                     continue;
+                  }
+
+                  if (here.distance(origin) > HOME_WARMUP_TOLERANCE) {
+                     this.cancelHomeWarmup(uuid, "移動したため国家の中心への移動をキャンセルしました。");
+                     continue;
+                  }
+
+                  long elapsed = now - warmup.startedAt();
+                  if (elapsed < totalMillis) {
+                     // 残り秒の表示が変わったときだけ知らせる。
+                     // アクションバーは領土表示や domcore の警告と奪い合ってチカつくので使わない。
+                     int remaining = (int)Math.ceil((totalMillis - elapsed) / 1000.0);
+                     int previous = (int)Math.ceil((totalMillis - elapsed + HOME_WARMUP_STEP_MILLIS) / 1000.0);
+                     if (remaining > 0 && remaining != previous) {
+                        player.sendMessage(Component.text("[移動] 国家の中心へ移動中... " + remaining + " 秒", NamedTextColor.AQUA));
+                     }
+
+                     continue;
+                  }
+
+                  // 判定の途中で詠唱がやり直されていたら、こちらの回は実行しない
+                  if (this.homeWarmups.remove(uuid, warmup)) {
+                     this.finishHomeWarmup(player);
+                  }
+               }
+            },
+            HOME_WARMUP_STEP_TICKS,
+            HOME_WARMUP_STEP_TICKS
+         );
+   }
+
+   /**
+    * 詠唱の完了処理。
+    *
+    * <p>行き先はこの時点のコア位置から組み直す。詠唱中に脱退・解散・コア破壊が起きていた場合は
+    * ここで弾く（開始時に組んだ行き先をそのまま使うと、既に無い国の座標へ飛ばしてしまう）。
+    */
+   private void finishHomeWarmup(Player player) {
+      if (!player.isOnline() || player.isDead()) {
+         return;
+      }
+
+      int nid = this.getPlayerNationId(player.getUniqueId());
+      if (nid == -1) {
+         player.sendMessage(Component.text("[移動] 国家に所属しなくなったため、移動を中止しました。", NamedTextColor.RED));
+         return;
+      }
+
+      Nation n = this.getNation(nid);
+      if (n == null || n.getCoreLocation() == null || n.getCoreLocation().getWorld() == null) {
+         player.sendMessage(Component.text("[移動] 国家の中心が見つからないため、移動を中止しました。", NamedTextColor.RED));
+         return;
+      }
+
+      Location core = n.getCoreLocation();
+      Location dest = new Location(
+         core.getWorld(),
+         core.getBlockX() + 0.5,
+         core.getBlockY() + 1,
+         core.getBlockZ() + 0.5,
+         player.getLocation().getYaw(),
+         player.getLocation().getPitch()
+      );
+      player.teleport(dest);
+      player.sendMessage(Component.text("国家「" + n.getName() + "」の中心へ移動しました。", NamedTextColor.GREEN));
+   }
+
+   /**
     * コアを指定位置へ移す。
     *
     * <p>移設先は<b>自国の領土内に限る</b>。領土外へ出すと、コアを起点にしている
@@ -1000,8 +1594,9 @@ public class NationManager {
       this.ensureCoreBlock(n, true);
 
       if (cost > 0.0) {
-         n.setBalance(n.getBalance() - cost);
-         this.saveNationEconomicData(n);
+         // 相対 SQL で引く（lost update 防止）。reloadNation が走るが、コアは直前に
+         // DB へ保存済みなので、読み直しても位置は巻き戻らない。
+         this.applyBalanceDelta(n.getId(), -cost);
       }
 
       p.sendMessage(
@@ -1072,9 +1667,15 @@ public class NationManager {
     * @return 失敗した理由の文言。成功したら null
     */
    public String claimHere(Player p) {
-      Nation n = this.getNationByLeader(p.getUniqueId());
+      int nid = this.getPlayerNationId(p.getUniqueId());
+      Nation n = this.getNation(nid);
       if (n == null) {
-         return "領土を広げられるのは国家の代表だけです。";
+         return "国家に所属していません。";
+      }
+
+      // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+      if (!this.plugin.getRoleManager().hasPermissionFresh(p.getUniqueId(), nid, RolePermission.CLAIM)) {
+         return "領土の取得権限がありません。";
       }
 
       Chunk c = p.getLocation().getChunk();
@@ -1139,9 +1740,15 @@ public class NationManager {
     * @return 失敗した理由の文言。成功したら null
     */
    public String unclaimHere(Player p) {
-      Nation n = this.getNationByLeader(p.getUniqueId());
+      int nid = this.getPlayerNationId(p.getUniqueId());
+      Nation n = this.getNation(nid);
       if (n == null) {
-         return "領土を手放せるのは国家の代表だけです。";
+         return "国家に所属していません。";
+      }
+
+      // 機能フラグ OFF のときの「代表のみ」への切り戻しは判定関数の中で行われるので、ここでは分岐しない。
+      if (!this.plugin.getRoleManager().hasPermissionFresh(p.getUniqueId(), nid, RolePermission.UNCLAIM)) {
+         return "領土の放棄権限がありません。";
       }
 
       Chunk c = p.getLocation().getChunk();

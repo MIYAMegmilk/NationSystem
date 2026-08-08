@@ -49,8 +49,9 @@ public class CoreBlockListener implements Listener {
    /**
     * コアを右クリックすると管理メニューが開く。
     *
-    * <p>開けるのはその国の国民だけ。メニューの中身は所属と代表かどうかで
-    * {@code GUIManager.openMainMenu} 側が出し分ける。
+    * <p>開けるのはその国の国民と、フラグが有効な場合の管理者（op / nation.admin.nexus）。
+    * 国民にはメニューの中身を所属と代表かどうかで {@code GUIManager.openMainMenu} 側が出し分け、
+    * 管理者には対象国ID付きの {@code GUIManager.openAdminNationMenu} を開く。
     */
    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
    public void onCoreRightClick(PlayerInteractEvent event) {
@@ -81,6 +82,15 @@ public class CoreBlockListener implements Listener {
       Nation n = this.plugin.getNationManager().getNation(nationId);
 
       if (!this.plugin.getNationManager().isPlayerInNation(player, nationId)) {
+         // 管理者は非国民でもコアから管理者用メニューを開ける。
+         // 一般向けの openMainMenu は「開いた本人の所属国」を引く作りで他国のコアでは意味を成さないため、
+         // 対象国IDを直接渡す管理者用画面に振り分ける。フラグ false で従来どおり全拒否に戻る。
+         if (this.plugin.getConfigManager().visitorNexusEnabled
+               && (player.isOp() || player.hasPermission("nation.admin.nexus"))) {
+            this.plugin.getGuiManager().openAdminNationMenu(player, nationId);
+            return;
+         }
+
          player.sendMessage(
             Component.text("ここは国家「" + (n != null ? n.getName() : "不明") + "」のコアです。国民でなければ操作できません。", NamedTextColor.RED)
          );

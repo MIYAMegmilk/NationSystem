@@ -142,9 +142,10 @@ public class TreatyManager {
 
    private void finalFinalize(TreatyManager.TreatySession s, Nation winner, Nation loser) {
       if (s.colonyRequest) {
+         // 属領化は非金銭フィールド（parent_nation_id / colonized_at）だけなので saveNationState で書く
          loser.setParentNationId(winner.getId());
          loser.setColonizedAt(LocalDateTime.now());
-         this.plugin.getNationManager().saveNationEconomicData(loser);
+         this.plugin.getNationManager().saveNationState(loser);
          Bukkit.broadcast(Component.text("【条約成立】 ", NamedTextColor.GOLD).append(Component.text(loser.getName() + " は属領となりました。", NamedTextColor.WHITE)));
 
          for (int helperId : s.loserHelpers) {
@@ -152,7 +153,7 @@ public class TreatyManager {
             if (helper != null) {
                helper.setParentNationId(winner.getId());
                helper.setColonizedAt(LocalDateTime.now());
-               this.plugin.getNationManager().saveNationEconomicData(helper);
+               this.plugin.getNationManager().saveNationState(helper);
                Bukkit.broadcast(
                   ((TextComponent)Component.text("【条約成立】 援軍に参戦した ", NamedTextColor.GOLD).append(Component.text(helper.getName(), NamedTextColor.YELLOW)))
                      .append(Component.text(" も属領となりました。", NamedTextColor.WHITE))
@@ -160,30 +161,57 @@ public class TreatyManager {
             }
          }
       } else {
-         double avail = loser.getBalance();
+         // キャッシュの残高は他鯖の入出金で古いことがあるので、
+         // DB から読み直した最新値で「払える額」を決めてから相対 UPDATE で引き落とす（lost update 対策）
+         Nation freshLoser = this.plugin.getNationManager().reloadNation(loser.getId());
+         double avail = freshLoser != null ? Math.max(0.0, freshLoser.getBalance()) : 0.0;
          double paid = Math.min(s.moneyRequest, avail);
-         loser.setBalance(avail - paid);
-         this.distributeWarLoot(winner, paid);
-         if (paid < s.moneyRequest) {
-            loser.setDebt(loser.getDebt() + (s.moneyRequest - paid));
+         if (paid > 0.0 && !this.plugin.getNationManager().applyBalanceDelta(loser.getId(), -paid)) {
+            // 国庫を引けなかったのに戦利金だけ配ると片肺になる。支払いは無かったことにして全額を借金へ回す
+            this.plugin
+               .getLogger()
+               .severe("条約: " + loser.getName() + " から賠償金 " + String.format("%,.0f", paid) + " 円を引き落とせませんでした。全額を借金として記録します。");
+            paid = 0.0;
          }
 
-         this.plugin.getNationManager().saveNationEconomicData(loser);
+         if (paid > 0.0) {
+            this.distributeWarLoot(winner, paid);
+         }
+
+         double unpaid = s.moneyRequest - paid;
+         if (unpaid > 0.0 && !this.plugin.getNationManager().applyDebtDelta(loser.getId(), unpaid)) {
+            this.plugin
+               .getLogger()
+               .severe("条約: " + loser.getName() + " への借金 " + String.format("%,.0f", unpaid) + " 円の記録に失敗しました。手動での補正が必要です。");
+         }
+
          Bukkit.broadcast(Component.text("【条約成立】 ", NamedTextColor.GOLD).append(Component.text("賠償金の支払いが国庫より行われました。", NamedTextColor.WHITE)));
          double helperFine = s.moneyRequest * 0.5;
 
          for (int helperIdx : s.loserHelpers) {
-            Nation helper = this.plugin.getNationManager().getNation(helperIdx);
+            // 敗者本体と同じく、DB の最新値で払える額を決める。別鯖で解散済みなら null になるので飛ばす
+            Nation helper = this.plugin.getNationManager().reloadNation(helperIdx);
             if (helper != null) {
-               double hAvail = helper.getBalance();
+               double hAvail = Math.max(0.0, helper.getBalance());
                double hPaid = Math.min(helperFine, hAvail);
-               helper.setBalance(hAvail - hPaid);
-               this.distributeWarLoot(winner, hPaid);
-               if (hPaid < helperFine) {
-                  helper.setDebt(helper.getDebt() + (helperFine - hPaid));
+               if (hPaid > 0.0 && !this.plugin.getNationManager().applyBalanceDelta(helperIdx, -hPaid)) {
+                  this.plugin
+                     .getLogger()
+                     .severe("条約: " + helper.getName() + " から賠償金 " + String.format("%,.0f", hPaid) + " 円を引き落とせませんでした。全額を借金として記録します。");
+                  hPaid = 0.0;
                }
 
-               this.plugin.getNationManager().saveNationEconomicData(helper);
+               if (hPaid > 0.0) {
+                  this.distributeWarLoot(winner, hPaid);
+               }
+
+               double hUnpaid = helperFine - hPaid;
+               if (hUnpaid > 0.0 && !this.plugin.getNationManager().applyDebtDelta(helperIdx, hUnpaid)) {
+                  this.plugin
+                     .getLogger()
+                     .severe("条約: " + helper.getName() + " への借金 " + String.format("%,.0f", hUnpaid) + " 円の記録に失敗しました。手動での補正が必要です。");
+               }
+
                Bukkit.broadcast(
                   ((TextComponent)Component.text("【条約成立】 援軍に参戦した ", NamedTextColor.GOLD).append(Component.text(helper.getName(), NamedTextColor.YELLOW)))
                      .append(Component.text(" は50%の賠償金（" + String.format("%,.0f", helperFine) + "円）を負担しました。", NamedTextColor.WHITE))
@@ -214,8 +242,14 @@ public class TreatyManager {
          }
       }
 
-      winner.setBalance(winner.getBalance() + (amount - dist));
-      this.plugin.getNationManager().saveNationEconomicData(winner);
+      // 上位者へ配った残りを国庫へ。相対 UPDATE なので古いキャッシュでも他鯖の入出金を巻き戻さない
+      double remainder = amount - dist;
+      if (remainder > 0.0 && !this.plugin.getNationManager().applyBalanceDelta(winner.getId(), remainder)) {
+         // プレイヤーへの配当は既に済んでいて取り消せない。補填できるよう金額をログに残す
+         this.plugin
+            .getLogger()
+            .severe("戦利金: " + winner.getName() + " の国庫へ残額 " + String.format("%,.0f", remainder) + " 円を入金できませんでした。手動での補填が必要です。");
+      }
    }
 
    private void deleteWinDB(int id) {

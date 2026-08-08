@@ -48,6 +48,18 @@ public class TerritoryManager {
       }
    }
 
+   /**
+    * /n admin resync 用。キャッシュを DB から引き直す。
+    *
+    * <p>読み直しに失敗した場合は起動時の {@link #load()} 失敗時と同じで、
+    * キャッシュが空（全チャンクが荒野扱い）になり severe ログが出る。
+    * その場合はもう一度 resync すればよい。
+    */
+   public void reload() {
+      this.cache.clear();
+      this.load();
+   }
+
    private static String key(String world, int cx, int cz) {
       return world + "," + cx + "," + cz;
    }

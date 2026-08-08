@@ -10,7 +10,6 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -23,18 +22,32 @@ import org.jetbrains.annotations.NotNull;
 
 public class NationCommand implements TabExecutor {
    private final NationPlugin plugin;
+   private final AdminCommand adminCommand;
+   private final RoleCommand roleCommand;
 
-   public NationCommand(NationPlugin plugin) {
+   public NationCommand(NationPlugin plugin, AdminCommand adminCommand) {
       this.plugin = plugin;
+      this.adminCommand = adminCommand;
+      this.roleCommand = new RoleCommand(plugin);
    }
 
    @Override
    public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
+      // admin はコンソールからも実行できるようにするため、Player 判定より前で委譲する。
+      if (args.length >= 1 && args[0].equalsIgnoreCase("admin")) {
+         return this.adminCommand.handle(sender, args);
+      }
+
       if (!(sender instanceof Player player)) {
          return true;
       } else {
          if (args.length >= 1) {
             String sub = args[0].toLowerCase();
+            // role は国民に対する機能なのでプレイヤー専用。admin と同じく丸ごと委譲する。
+            if (sub.equals("role")) {
+               return this.roleCommand.handle(player, args);
+            }
+
             if (sub.equals("accept")) {
                this.plugin.getNationManager().handleInviteResponse(player, true);
                return true;
@@ -47,6 +60,15 @@ public class NationCommand implements TabExecutor {
 
             if (sub.equals("leave")) {
                this.plugin.getNationManager().quitNation(player);
+               return true;
+            }
+
+            if (sub.equals("kick")) {
+               String error = this.plugin.getNationManager().kickMember(player, args.length >= 2 ? args[1] : null);
+               if (error != null) {
+                  player.sendMessage(Component.text(error, NamedTextColor.RED));
+               }
+
                return true;
             }
 
@@ -194,7 +216,14 @@ public class NationCommand implements TabExecutor {
       }
    }
 
-   /** 所属国のコアへテレポートする。コアのブロックに埋まらないよう1マス上に出す。 */
+   /**
+    * 所属国のコアへテレポートする。
+    *
+    * <p>即時ではなく詠唱を挟む。5秒待つ間に動くかダメージを受けるとキャンセルされる。
+    * ここでは飛べない理由だけを先に見て、行き先の組み立てとテレポートは
+    * {@link com.example.nationsystem.managers.NationManager#startHomeWarmup} 側で行う。
+    * 詠唱中にコアが移設されることがあるので、行き先を先に決めてはいけない。
+    */
    private void teleportHome(Player player) {
       int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
       if (nid == -1) {
@@ -208,25 +237,25 @@ public class NationCommand implements TabExecutor {
          return;
       }
 
-      Location core = n.getCoreLocation();
-      Location dest = new Location(
-         core.getWorld(),
-         core.getBlockX() + 0.5,
-         core.getBlockY() + 1,
-         core.getBlockZ() + 0.5,
-         player.getLocation().getYaw(),
-         player.getLocation().getPitch()
-      );
-      player.teleport(dest);
-      player.sendMessage(Component.text("国家「" + n.getName() + "」の中心へ移動しました。", NamedTextColor.GREEN));
+      this.plugin.getNationManager().startHomeWarmup(player);
    }
 
    @Override
    public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String alias, @NotNull String[] args) {
+      if (args.length >= 2 && args[0].equalsIgnoreCase("admin")) {
+         return this.adminCommand.complete(sender, args);
+      }
+
+      // role 配下の補完は RoleCommand 側で絞る（機能フラグ・所属・代表かどうか）。
+      if (args.length >= 2 && args[0].equalsIgnoreCase("role")) {
+         return sender instanceof Player player ? this.roleCommand.complete(player, args) : new ArrayList<>();
+      }
+
       if (args.length == 1) {
          String prefix = args[0].toLowerCase();
          List<String> subs = List.of(
-            "create", "delete", "home", "list", "war", "claim", "unclaim", "nexus", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave", "invite"
+            "create", "delete", "home", "list", "war", "claim", "unclaim", "nexus", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave",
+            "invite", "kick", "role"
          );
          List<String> matched = new ArrayList<>();
 
@@ -234,6 +263,11 @@ public class NationCommand implements TabExecutor {
             if (s.startsWith(prefix)) {
                matched.add(s);
             }
+         }
+
+         // admin は権限を持つ人にだけ見せる（各サブの権限は AdminCommand.complete 側で絞る）
+         if ("admin".startsWith(prefix) && sender.hasPermission("nation.admin")) {
+            matched.add("admin");
          }
 
          return matched;
@@ -244,6 +278,32 @@ public class NationCommand implements TabExecutor {
 
          for (Player p : Bukkit.getOnlinePlayers()) {
             names.add(p.getName());
+         }
+
+         return names;
+      } else if (args.length == 2 && args[0].equalsIgnoreCase("kick")) {
+         // 自国の国民だけを出す。オフラインの国民も除名できるので、オンライン一覧では足りない。
+         List<String> names = new ArrayList<>();
+         if (!(sender instanceof Player player)) {
+            return names;
+         }
+
+         Nation n = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+         if (n == null) {
+            return names;
+         }
+
+         String prefix = args[1].toLowerCase();
+
+         for (java.util.UUID member : this.plugin.getNationManager().getNationMembers(n.getId())) {
+            if (member.equals(player.getUniqueId())) {
+               continue;
+            }
+
+            String name = Bukkit.getOfflinePlayer(member).getName();
+            if (name != null && name.toLowerCase().startsWith(prefix)) {
+               names.add(name);
+            }
          }
 
          return names;

@@ -13,7 +13,35 @@ import org.jetbrains.annotations.NotNull;
  * インベントリの holder は偽装できないので、判定はこのクラスで行う。
  */
 public class NationGuiHolder implements InventoryHolder {
+   /**
+    * 画面の種別。
+    *
+    * <p>既存画面はすべて {@link #GENERIC} のままタイトル文字列で分岐しており、そこには手を入れない。
+    * 管理者用画面とロール管理画面だけは、タイトル連鎖に足すと既存画面との contains 誤爆や
+    * 「代表専用ボタンを非国民が押して無反応」の温床になるため、holder 側の種別で先に分岐させる。
+    *
+    * <p>値は末尾に足すこと。順序に依存した処理は無いが、既存の並びを動かす理由も無い。
+    */
+   public enum Screen {
+      GENERIC,
+      ADMIN_NATION,
+      ROLE_LIST,
+      ROLE_EDIT,
+      ROLE_ASSIGN,
+      ROLE_DELETE_CONFIRM
+   }
+
    private Inventory inventory;
+   private Screen screen = Screen.GENERIC;
+   /** 管理者用画面が操作対象にしている国のID。開いた本人の所属とは無関係なので holder に持たせる。 */
+   private int targetNationId = -1;
+   /**
+    * ロール管理画面が操作対象にしているロールのID。ロールを選ばない画面では -1。
+    *
+    * <p>名前ではなく ID を持つのは、画面を開いてから操作するまでの間に
+    * 別の誰かがロール名を変えても、指す先がずれないようにするため。
+    */
+   private int targetRoleId = -1;
 
    public void setInventory(Inventory inventory) {
       this.inventory = inventory;
@@ -23,5 +51,29 @@ public class NationGuiHolder implements InventoryHolder {
    @Override
    public Inventory getInventory() {
       return this.inventory;
+   }
+
+   public Screen getScreen() {
+      return this.screen;
+   }
+
+   public void setScreen(Screen s) {
+      this.screen = s;
+   }
+
+   public int getTargetNationId() {
+      return this.targetNationId;
+   }
+
+   public void setTargetNationId(int id) {
+      this.targetNationId = id;
+   }
+
+   public int getTargetRoleId() {
+      return this.targetRoleId;
+   }
+
+   public void setTargetRoleId(int id) {
+      this.targetRoleId = id;
    }
 }
