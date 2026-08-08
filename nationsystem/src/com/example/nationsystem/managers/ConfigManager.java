@@ -69,6 +69,13 @@ public class ConfigManager {
    public boolean warAutoRollbackEnabled;
    /** true なら戦争中の PvP 連動（Main の安全地帯解除など）を有効にする。キー {@code features.war-pvp-override}。 */
    public boolean warPvpOverrideEnabled;
+   /**
+    * true なら国家の領土（クレーム済みチャンク）の中で PvP を禁止する（1.6.1）。既定 true。
+    * 戦闘タグ（CombatLogX）が付いた者同士と、戦争中の敵対当事国は例外で殴り合える。
+    * {@code features.war-pvp-override} が false ならこの値に関係なく PvP へ介入しない。
+    * キー {@code war.pvp.protect-territory}。
+    */
+   public boolean warProtectTerritory;
    // ---- 戦争の数値（全部 config。演習で調整する前提の初期値） ----
    /** 戦闘の上限時間（分）。時間切れは防衛側勝利。キー {@code war.combat-minutes}。 */
    public int warCombatMinutes;
@@ -153,6 +160,8 @@ public class ConfigManager {
       keys.put("protection.allow-citizen-tnt", Boolean.class);
       keys.put("protection.protect-containers", Boolean.class);
       keys.put("war.prep-minutes", Integer.class);
+      // 領土内 PvP 禁止（1.6.1）。運用中に切り戻せるよう /n admin config set の対象に入れてある
+      keys.put("war.pvp.protect-territory", Boolean.class);
       keys.put("war.core-health", Integer.class);
       keys.put("war.declare-cost", Double.class);
       keys.put("economy.contribution-ratio", Double.class);
@@ -240,6 +249,7 @@ public class ConfigManager {
       this.warProtectionBreakEnabled = config.getBoolean("features.war-protection-break", false);
       this.warAutoRollbackEnabled = config.getBoolean("features.war-auto-rollback", false);
       this.warPvpOverrideEnabled = config.getBoolean("features.war-pvp-override", false);
+      this.warProtectTerritory = config.getBoolean("war.pvp.protect-territory", true);
       this.warCombatMinutes = Math.max(1, config.getInt("war.combat-minutes", 30));
       this.warCoreMaxHits = Math.max(1, config.getInt("war.core-max-hits", 150));
       this.warCoreRegenIdleSeconds = Math.max(1, config.getInt("war.core-regen-idle-seconds", 15));

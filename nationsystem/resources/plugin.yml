@@ -1,11 +1,12 @@
 name: NationSystem
-version: 1.6
+version: 1.6.1
 main: com.example.nationsystem.NationPlugin
 api-version: '1.21'
 prefix: NationSystem
 depend: [Vault]
-# CoreProtect は戦後復元（war-auto-rollback）にだけ使う。無くても他機能は動く
-softdepend: [PlaceholderAPI, CoreProtect]
+# CoreProtect は戦後復元（war-auto-rollback）にだけ使う。無くても他機能は動く。
+# CombatLogX は領土内 PvP 禁止の例外判定（戦闘タグ）にだけ使う。無ければ例外が無いだけ
+softdepend: [PlaceholderAPI, CoreProtect, CombatLogX]
 commands:
   nation:
     description: 国システムのメインコマンド
