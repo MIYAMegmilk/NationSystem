@@ -408,6 +408,22 @@ public class DatabaseManager {
          // 占領旗の発光マーカー（1.5.1）。旗ブロック位置に出す BlockDisplay の UUID。
          // ワールドを持つサーバーだけが書き、再起動リカバリで古い個体の削除に使う。
          this.addColumnIfMissing(stmt, "war_flags", "marker_uuid VARCHAR(36)");
+         // 戦争ごとの数値ルール（1.6）。宣戦GUIで設定するスナップショット列で、
+         // {wars} と {war_proposals} の両方に持つ。既存行は NULL のまま残し、
+         // 読み出し側（WarManager.readRules）が war.limits.* の default で補完する。
+         // version 列・条件付き UPDATE の排他には一切触れない（列を足すだけ）。
+         this.addColumnIfMissing(stmt, "wars", "rule_flag_capture_seconds INT");
+         this.addColumnIfMissing(stmt, "wars", "rule_combat_minutes INT");
+         this.addColumnIfMissing(stmt, "wars", "rule_flag_max_active INT");
+         this.addColumnIfMissing(stmt, "wars", "rule_flag_cooldown_seconds INT");
+         this.addColumnIfMissing(stmt, "wars", "rule_occupation_mode VARCHAR(8)");
+         this.addColumnIfMissing(stmt, "wars", "rule_occupation_value INT");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_flag_capture_seconds INT");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_combat_minutes INT");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_flag_max_active INT");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_flag_cooldown_seconds INT");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_occupation_mode VARCHAR(8)");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_occupation_value INT");
       } catch (SQLException e) {
          this.warn("スキーマの更新に失敗しました", e);
       }

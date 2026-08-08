@@ -1,9 +1,11 @@
 package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.War;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -11,12 +13,46 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 
 public class WarListener implements Listener {
    private final NationPlugin plugin;
 
    public WarListener(NationPlugin plugin) {
       this.plugin = plugin;
+   }
+
+   /**
+    * 代表のログイン時に、承諾待ちの宣戦提案と予約済みの開戦を知らせる。
+    *
+    * <p>宣戦の瞬間にオフラインだった代表は自分から見に行かない限り気づけず、
+    * 提案が24時間で無言のまま流れてしまうため（実戦テストでの指摘）。
+    * 通知は参加処理が落ち着いてから（3秒後）に出す。
+    */
+   @EventHandler
+   public void onJoinNotify(PlayerJoinEvent event) {
+      Player player = event.getPlayer();
+      Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
+         if (!player.isOnline()) {
+            return;
+         }
+
+         Nation nation = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+         if (nation == null) {
+            return;
+         }
+
+         if (this.plugin.getWarManager().getPendingProposal(nation.getId()) != null) {
+            player.sendMessage(Component.text("[戦争] あなたの国に承諾待ちの宣戦提案が届いています。", NamedTextColor.RED)
+               .append(Component.text(" /n war accept で承諾 / /n war refuse で拒否（放置すると24時間で失効）", NamedTextColor.GRAY)));
+         }
+
+         War war = this.plugin.getWarManager().getWarAsMember(nation.getId());
+         if (war != null && war.getStatus() == War.WarStatus.SCHEDULED) {
+            player.sendMessage(Component.text("[戦争] あなたの国が関わる戦争が予告されています。開戦: "
+               + (war.getScheduledStart() != null ? war.getScheduledStart().toString().replace('T', ' ') : "（時刻不明）"), NamedTextColor.RED));
+         }
+      }, 60L);
    }
 
    @EventHandler(

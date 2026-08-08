@@ -3,6 +3,7 @@ package com.example.nationsystem.listeners;
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.api.EconomyHook;
 import com.example.nationsystem.gui.NationGuiHolder;
+import com.example.nationsystem.managers.ConfigManager;
 import com.example.nationsystem.managers.GUIManager;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
@@ -774,6 +775,36 @@ public class GUIListener implements Listener {
          case "start_24" -> draft.startHours = 24;
          case "start_48" -> draft.startHours = 48;
          case "start_now" -> draft.startHours = null;
+         // 数値ルール5項目（1.6）。左クリック +step / 右クリック −step。min / max で止まる（ループしない）。
+         // 事由戦・コア破壊でのグレー枠はガラス板（PDC なし）なのでここには届かない
+         case "rule_flag_capture" -> draft.flagCaptureSeconds = this.stepRuleValue(
+            event, draft.flagCaptureSeconds, this.plugin.getConfigManager().warLimitFlagCaptureSeconds
+         );
+         case "rule_combat_minutes" -> draft.combatMinutes = this.stepRuleValue(
+            event, draft.combatMinutes, this.plugin.getConfigManager().warLimitCombatMinutes
+         );
+         case "rule_flag_max" -> draft.flagMaxActive = this.stepRuleValue(
+            event, draft.flagMaxActive, this.plugin.getConfigManager().warLimitFlagMaxActive
+         );
+         case "rule_flag_cooldown" -> draft.flagCooldownSeconds = this.stepRuleValue(
+            event, draft.flagCooldownSeconds, this.plugin.getConfigManager().warLimitFlagCooldownSeconds
+         );
+         case "rule_occupation" -> {
+            if (event.isShiftClick()) {
+               // シフトクリックは割合 ⇔ 定数のモード切替。値はモードごとに下書きへ残っている
+               draft.occupationMode = draft.occupationMode == WarRules.OccupationRequirement.Mode.RATIO
+                  ? WarRules.OccupationRequirement.Mode.CONSTANT
+                  : WarRules.OccupationRequirement.Mode.RATIO;
+            } else if (draft.occupationMode == WarRules.OccupationRequirement.Mode.RATIO) {
+               draft.occupationRatioPercent = this.stepRuleValue(
+                  event, draft.occupationRatioPercent, this.plugin.getConfigManager().warLimitOccupationRatioPercent
+               );
+            } else {
+               draft.occupationConstant = this.stepRuleValue(
+                  event, draft.occupationConstant, this.plugin.getConfigManager().warLimitOccupationConstant
+               );
+            }
+         }
          case "cancel" -> {
             this.plugin.getGuiManager().clearWarRulesDraft(player.getUniqueId());
             player.closeInventory();
@@ -790,6 +821,22 @@ public class GUIListener implements Listener {
 
       // トグル・選択はここに落ちてくる。書き換えた下書きで画面を作り直す
       this.plugin.getGuiManager().openWarDeclareRulesMenu(player, targetNationId);
+   }
+
+   /**
+    * 数値ルールの1段階の増減（1.6）。左クリックで +step、右クリックで −step。
+    * min / max で止まり、ループしない。左右以外のクリック（中クリック等）は何もしない。
+    */
+   private int stepRuleValue(InventoryClickEvent event, int current, ConfigManager.RuleLimit limit) {
+      if (event.isLeftClick()) {
+         return limit.clamp(current + limit.step);
+      }
+
+      if (event.isRightClick()) {
+         return limit.clamp(current - limit.step);
+      }
+
+      return current;
    }
 
    /**
@@ -828,9 +875,21 @@ public class GUIListener implements Listener {
 
       // 19〜23時JST への丸めは WarManager の責務。ここは「今から何時間後か」を ISO-8601 で渡すだけ
       String scheduledStart = draft.startHours == null ? null : LocalDateTime.now().plusHours(draft.startHours).withSecond(0).withNano(0).toString();
-      // 賠償上限（敗戦国庫30%換算）は開戦処理側で確定する。GUI では扱わないので 0 を渡す
+      // 賠償上限（敗戦国庫30%換算）は開戦処理側で確定する。GUI では扱わないので 0 を渡す。
+      // 数値ルール5項目の limits への丸め（と事由戦での既定値固定）は WarManager 側が行う
       WarRules rules = new WarRules(
-         draft.victory, draft.protectionOff, !casusNow && draft.lootingAllowed, draft.maxCombatants, scheduledStart, 0L, draft.practiceMode
+         draft.victory,
+         draft.protectionOff,
+         !casusNow && draft.lootingAllowed,
+         draft.maxCombatants,
+         scheduledStart,
+         0L,
+         draft.practiceMode,
+         draft.flagCaptureSeconds,
+         draft.combatMinutes,
+         draft.flagMaxActive,
+         draft.flagCooldownSeconds,
+         new WarRules.OccupationRequirement(draft.occupationMode, draft.occupationValue())
       );
       List<String> errors = casusNow
          ? this.plugin.getWarManager().declareWithCasus(player, target.getName(), rules)

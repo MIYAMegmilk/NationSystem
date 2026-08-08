@@ -118,7 +118,7 @@ public class WarSyncManager {
          ResultSet rs = ps.executeQuery();
 
          while (rs.next()) {
-            wars.add(WarManager.readWar(rs));
+            wars.add(WarManager.readWar(rs, this.plugin.getConfigManager()));
          }
       } catch (SQLException e) {
          this.plugin.getLogger().warning("戦争一覧の読み込みに失敗しました: " + e.getMessage());
@@ -134,7 +134,7 @@ public class WarSyncManager {
       ) {
          ps.setInt(1, warId);
          ResultSet rs = ps.executeQuery();
-         return rs.next() ? WarManager.readWar(rs) : null;
+         return rs.next() ? WarManager.readWar(rs, this.plugin.getConfigManager()) : null;
       } catch (SQLException e) {
          this.plugin.getLogger().warning("戦争の読み込みに失敗しました (war=" + warId + "): " + e.getMessage());
          return null;

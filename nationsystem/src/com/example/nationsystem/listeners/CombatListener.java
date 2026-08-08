@@ -14,10 +14,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -82,8 +84,9 @@ public class CombatListener implements Listener {
    /**
     * 他国民による自国民 PK なら、被害国に加害国への開戦事由を付与する（再設計 §1-3, §4 事由）。
     *
-    * <p>デデュープ・在庫上限・帰化猶予・機能フラグの判定は {@link CasusBelliManager#grantFromPk} が
-    * 持つ。ここでは「別プレイヤーによるキルで、両者が別の国に所属している」ことだけを見る。
+    * <p>相互戦闘除外・デデュープ・在庫上限・帰化猶予・機能フラグの判定は
+    * {@link CasusBelliManager#grantFromPk} が持つ。ここでは「別プレイヤーによるキルで、
+    * 両者が別の国に所属している」ことだけを見る。
     */
    private void grantCasusBelliOnPk(Player victim, Player killer) {
       if (killer == null || killer.getUniqueId().equals(victim.getUniqueId())) {
@@ -162,6 +165,40 @@ public class CombatListener implements Listener {
       claimer.sendMessage(
          MiniMessage.miniMessage().deserialize("<gold>[討伐] 賞金 <white>" + String.format("%,.0f", bounty) + "円</white> を受け取りました。")
       );
+   }
+
+   /**
+    * 相互戦闘除外のための PvP ダメージ履歴を記録する（再設計 §4 事由）。
+    *
+    * <p>対象はプレイヤー→プレイヤーの直接攻撃と、shooter がプレイヤーの矢・投擲物だけ。
+    * 毎ダメージで呼ばれる hot path なので、非該当は即 return して Map 記録以上のことはしない。
+    * MONITOR なのは判定材料を拾うだけでイベントの結果を変えないため。
+    * {@code ignoreCancelled = true} は、domcore の DamageListener などが打ち消した
+    * 「通っていないダメージ」を相互戦闘の証拠に数えないため。
+    */
+   @EventHandler(
+      priority = EventPriority.MONITOR,
+      ignoreCancelled = true
+   )
+   public void onPvpDamage(EntityDamageByEntityEvent event) {
+      if (!(event.getEntity() instanceof Player victim)) {
+         return;
+      }
+
+      Player damager;
+      if (event.getDamager() instanceof Player direct) {
+         damager = direct;
+      } else if (event.getDamager() instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) {
+         damager = shooter;
+      } else {
+         return;
+      }
+
+      if (damager.getUniqueId().equals(victim.getUniqueId())) {
+         return;
+      }
+
+      this.casusBelliManager.recordPvpDamage(damager.getUniqueId(), victim.getUniqueId());
    }
 
    /**

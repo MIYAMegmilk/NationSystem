@@ -127,9 +127,30 @@ public class GUIManager {
        * 表示と実際に呼ぶ経路がずれないよう、確定時には必ず引き直して突き合わせること。
        */
       public boolean casus = false;
+      // ---- 数値ルール（1.6）。初期値は config（war.limits.* の default）から
+      //      openWarDeclareRulesMenu が下書き作成時に入れる（この入れ物は config を知らない） ----
+      /** 旗の占有時間（秒）。 */
+      public int flagCaptureSeconds;
+      /** 戦闘時間の上限（分）。 */
+      public int combatMinutes;
+      /** 旗の同時本数。 */
+      public int flagMaxActive;
+      /** 旗の再設置クールダウン（秒）。 */
+      public int flagCooldownSeconds;
+      /** 必要占有量のモード。シフトクリックで RATIO ⇔ CONSTANT を切り替える。 */
+      public WarRules.OccupationRequirement.Mode occupationMode = WarRules.OccupationRequirement.Mode.RATIO;
+      /** 必要占有量（割合モードの %）。モードを往復しても値が残るよう定数側と別に持つ。 */
+      public int occupationRatioPercent;
+      /** 必要占有量（定数モードのチャンク数）。 */
+      public int occupationConstant;
 
       public WarRulesDraft(int targetNationId) {
          this.targetNationId = targetNationId;
+      }
+
+      /** いま選んでいるモード側の必要占有量。確定時に {@link WarRules.OccupationRequirement} へ固める。 */
+      public int occupationValue() {
+         return this.occupationMode == WarRules.OccupationRequirement.Mode.CONSTANT ? this.occupationConstant : this.occupationRatioPercent;
       }
    }
 
@@ -684,9 +705,17 @@ public class GUIManager {
          return;
       }
 
+      ConfigManager cfg = this.plugin.getConfigManager();
       WarRulesDraft draft = this.warRulesDrafts.get(player.getUniqueId());
       if (draft == null || draft.targetNationId != targetNationId) {
          draft = new WarRulesDraft(targetNationId);
+         // 数値ルールの初期値は limits の default（1.6）
+         draft.flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.def;
+         draft.combatMinutes = cfg.warLimitCombatMinutes.def;
+         draft.flagMaxActive = cfg.warLimitFlagMaxActive.def;
+         draft.flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.def;
+         draft.occupationRatioPercent = cfg.warLimitOccupationRatioPercent.def;
+         draft.occupationConstant = cfg.warLimitOccupationConstant.def;
          this.warRulesDrafts.put(player.getUniqueId(), draft);
       }
 
@@ -697,6 +726,15 @@ public class GUIManager {
          if (draft.startHours == null) {
             draft.startHours = 24;
          }
+
+         // 一方的宣戦では5つの数値ルールも変更不可。編集途中に事由が付与された場合も既定へ戻す
+         draft.flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.def;
+         draft.combatMinutes = cfg.warLimitCombatMinutes.def;
+         draft.flagMaxActive = cfg.warLimitFlagMaxActive.def;
+         draft.flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.def;
+         draft.occupationMode = WarRules.OccupationRequirement.Mode.RATIO;
+         draft.occupationRatioPercent = cfg.warLimitOccupationRatioPercent.def;
+         draft.occupationConstant = cfg.warLimitOccupationConstant.def;
       }
 
       // 4チャンク以下の国は占領を選べない。編集中に相手の領土が減った場合もここで戻す
@@ -706,8 +744,10 @@ public class GUIManager {
          draft.victory = WarRules.VictoryCondition.CORE;
       }
 
+      // 1.6 で数値ルール5項目が増えたので 36 → 45 に拡張。クリックの分岐は PDC（war_action）
+      // なので、スロット番号が動いても GUIListener 側の挙動は変わらない
       Inventory inv = this.createGui(
-         36,
+         45,
          MiniMessage.miniMessage().deserialize("<red><bold>" + this.WAR_RULES_TITLE + "</bold></red>"),
          NationGuiHolder.Screen.WAR_DECLARE_RULES,
          targetNationId
@@ -895,10 +935,36 @@ public class GUIManager {
          inv.setItem(23, now);
       }
 
-      // 確定（31）。事由の有無でボタンの意味が変わる
+      // 数値ルール5項目（28〜32・1.6）。範囲（min/max/step）は OP が war.limits.* で管理する。
+      // 事由による一方的宣戦では5項目とも既定値で固定。占領系の3項目（占有時間・
+      // 再設置クールダウン・必要占有量）は勝利条件がコア破壊のときも使われないのでグレー
+      boolean occupationRules = draft.victory == WarRules.VictoryCondition.OCCUPATION;
+      this.setRuleNumberItem(
+         inv, 28, draft, occupationRules, Material.RED_BANNER, "旗の占有時間",
+         draft.flagCaptureSeconds, "秒", cfg.warLimitFlagCaptureSeconds, "rule_flag_capture",
+         "<gray>旗を立て切るまでの秒数です。</gray>"
+      );
+      this.setRuleNumberItem(
+         inv, 29, draft, true, Material.CLOCK, "戦闘時間の上限",
+         draft.combatMinutes, "分", cfg.warLimitCombatMinutes, "rule_combat_minutes",
+         "<gray>時間切れは防衛側の勝利です。</gray>"
+      );
+      this.setRuleNumberItem(
+         inv, 30, draft, occupationRules, Material.ORANGE_BANNER, "旗の同時本数",
+         draft.flagMaxActive, "本", cfg.warLimitFlagMaxActive, "rule_flag_max",
+         "<gray>攻撃側が同時に立てられる旗の本数です。</gray>"
+      );
+      this.setRuleNumberItem(
+         inv, 31, draft, occupationRules, Material.REPEATER, "旗の再設置クールダウン",
+         draft.flagCooldownSeconds, "秒", cfg.warLimitFlagCooldownSeconds, "rule_flag_cooldown",
+         "<gray>旗が折られたチャンクへ再設置できるまでの秒数です。</gray>"
+      );
+      this.setOccupationRequirementItem(inv, 32, draft, occupationRules, cfg);
+
+      // 確定（40）。事由の有無でボタンの意味が変わる
       if (draft.casus) {
          inv.setItem(
-            31,
+            40,
             this.tagString(
                this.createItem(
                   Material.RED_WOOL,
@@ -911,7 +977,7 @@ public class GUIManager {
          );
       } else {
          inv.setItem(
-            31,
+            40,
             this.tagString(
                this.createItem(
                   Material.LIME_WOOL,
@@ -924,8 +990,123 @@ public class GUIManager {
          );
       }
 
-      inv.setItem(35, this.tagString(this.createItem(Material.BARRIER, "<red><bold>やめる</bold></red>", List.of("")), this.warActionKey, "cancel"));
+      inv.setItem(44, this.tagString(this.createItem(Material.BARRIER, "<red><bold>やめる</bold></red>", List.of("")), this.warActionKey, "cancel"));
       player.openInventory(inv);
+   }
+
+   /**
+    * 数値ルール1項目の枠（1.6）。左クリックで +step、右クリックで −step、min / max で止まる。
+    *
+    * <p>事由による一方的宣戦では既定値のままグレー（PDC なし＝押しても何も起きない）。
+    * 占領のときだけ意味を持つ項目（{@code usable=false}）も同じくグレーにする。
+    */
+   private void setRuleNumberItem(
+      Inventory inv, int slot, WarRulesDraft draft, boolean usable, Material material,
+      String name, int value, String unit, ConfigManager.RuleLimit limit, String action, String description
+   ) {
+      if (draft.casus) {
+         inv.setItem(
+            slot,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>" + name + "</s></gray>",
+               List.of(
+                  "<red>一方的宣戦では変更できません</red>",
+                  "<gray>サーバー既定の <white>" + limit.def + unit + "</white> で固定されます。</gray>"
+               )
+            )
+         );
+         return;
+      }
+
+      if (!usable) {
+         inv.setItem(
+            slot,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>" + name + "</s></gray>",
+               List.of("<red>勝利条件がコア破壊のため使いません</red>", "<gray>領土占領を選ぶと設定できます。</gray>")
+            )
+         );
+         return;
+      }
+
+      inv.setItem(
+         slot,
+         this.tagString(
+            this.createItem(
+               material,
+               "<gold><bold>" + name + "</bold></gold>",
+               List.of(
+                  description,
+                  "<gray>現在: <white>" + value + unit + "</white></gray>",
+                  "<gray>範囲: <white>" + limit.min + "〜" + limit.max + unit + "</white>（1回 ±" + limit.step + unit + "）</gray>",
+                  "<yellow>左クリックで増やす / 右クリックで減らす</yellow>"
+               )
+            ),
+            this.warActionKey,
+            action
+         )
+      );
+   }
+
+   /**
+    * 必要占有量の枠（1.6）。シフトクリックで割合モード ⇔ 定数モードを切り替え、
+    * 通常の左右クリックでいま選んでいるモードの値を step ずつ動かす。
+    */
+   private void setOccupationRequirementItem(Inventory inv, int slot, WarRulesDraft draft, boolean usable, ConfigManager cfg) {
+      boolean ratio = draft.occupationMode == WarRules.OccupationRequirement.Mode.RATIO;
+      if (draft.casus) {
+         inv.setItem(
+            slot,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>必要占有量</s></gray>",
+               List.of(
+                  "<red>一方的宣戦では変更できません</red>",
+                  "<gray>サーバー既定の <white>割合 " + cfg.warLimitOccupationRatioPercent.def + "%</white> で固定されます。</gray>"
+               )
+            )
+         );
+         return;
+      }
+
+      if (!usable) {
+         inv.setItem(
+            slot,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>必要占有量</s></gray>",
+               List.of("<red>勝利条件がコア破壊のため使いません</red>", "<gray>領土占領を選ぶと設定できます。</gray>")
+            )
+         );
+         return;
+      }
+
+      ConfigManager.RuleLimit limit = ratio ? cfg.warLimitOccupationRatioPercent : cfg.warLimitOccupationConstant;
+      String unit = ratio ? "%" : "チャンク";
+      inv.setItem(
+         slot,
+         this.tagString(
+            this.createItem(
+               Material.TARGET,
+               "<gold><bold>必要占有量</bold></gold>",
+               List.of(
+                  ratio
+                     ? "<gray>防衛側の領土数 × この割合（切り上げ）が必要数になります。</gray>"
+                     : "<gray>このチャンク数を占領すれば勝利です。</gray>",
+                  "<gray>モード: <white>" + (ratio ? "割合（%）" : "定数（チャンク数）") + "</white></gray>",
+                  "<gray>現在: <white>" + draft.occupationValue() + unit + "</white></gray>",
+                  "<gray>範囲: <white>" + limit.min + "〜" + limit.max + unit + "</white>（1回 ±" + limit.step + unit + "）</gray>",
+                  "<gray>※必要数は最終的にサーバーの下限〜上限へ丸められます。</gray>",
+                  "<yellow>左クリックで増やす / 右クリックで減らす</yellow>",
+                  "<yellow>シフトクリックでモード切替</yellow>"
+               )
+            ),
+            this.warActionKey,
+            "rule_occupation"
+         )
+      );
    }
 
    /** 開戦日時の選択肢1枠。選択中は光らせる。 */
@@ -1051,6 +1232,59 @@ public class GUIManager {
                : List.of("<gray>通常の戦争です。</gray>")
          )
       );
+
+      // 数値ルール5項目（19〜23・1.6）。防衛側が全条件を見てから承諾できるようにする。
+      // 承諾・拒否ボタンのスロット（29 / 33）は GUIListener が番号で見ているので動かさない
+      String occupationNote = core ? "<dark_gray>（この提案はコア破壊なので使われません）</dark_gray>" : "<gray>占領戦で使われる値です。</gray>";
+      inv.setItem(
+         19,
+         this.createItem(
+            Material.RED_BANNER,
+            "<gold><bold>旗の占有時間</bold></gold>",
+            List.of("<gray>現在: <white>" + rules.flagCaptureSeconds() + "秒</white></gray>", occupationNote)
+         )
+      );
+      inv.setItem(
+         20,
+         this.createItem(
+            Material.CLOCK,
+            "<gold><bold>戦闘時間の上限</bold></gold>",
+            List.of("<gray>現在: <white>" + rules.combatMinutes() + "分</white></gray>", "<gray>時間切れは防衛側の勝利です。</gray>")
+         )
+      );
+      inv.setItem(
+         21,
+         this.createItem(
+            Material.ORANGE_BANNER,
+            "<gold><bold>旗の同時本数</bold></gold>",
+            List.of("<gray>現在: <white>" + rules.flagMaxActive() + "本</white></gray>", occupationNote)
+         )
+      );
+      inv.setItem(
+         22,
+         this.createItem(
+            Material.REPEATER,
+            "<gold><bold>旗の再設置クールダウン</bold></gold>",
+            List.of("<gray>現在: <white>" + rules.flagCooldownSeconds() + "秒</white></gray>", occupationNote)
+         )
+      );
+      boolean occupationRatio = rules.occupation() == null || rules.occupation().mode() != WarRules.OccupationRequirement.Mode.CONSTANT;
+      int occupationValue = rules.occupation() != null ? rules.occupation().value() : 0;
+      inv.setItem(
+         23,
+         this.createItem(
+            Material.TARGET,
+            "<gold><bold>必要占有量</bold></gold>",
+            List.of(
+               occupationRatio
+                  ? "<gray>現在: <white>割合 " + occupationValue + "%</white>（防衛側の領土数に対して）</gray>"
+                  : "<gray>現在: <white>定数 " + occupationValue + "チャンク</white></gray>",
+               "<gray>※必要数は最終的にサーバーの下限〜上限へ丸められます。</gray>",
+               occupationNote
+            )
+         )
+      );
+
       inv.setItem(
          29,
          this.createItem(Material.LIME_WOOL, "<green><bold>承諾する</bold></green>", List.of("<gray>このルールで戦争が成立します。</gray>"))

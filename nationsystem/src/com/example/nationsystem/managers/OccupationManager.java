@@ -50,13 +50,15 @@ import org.joml.Vector3f;
  * 相対 UPDATE（{@code progress_seconds = progress_seconds + 1}）で書く。状態遷移
  * （CAPTURED / BROKEN / RECAPTURED）は条件付き UPDATE の影響行数=1 で排他する。
  *
- * <h2>旗のルール（数値はすべて config。既定は確定版 §4）</h2>
+ * <h2>旗のルール（既定は確定版 §4）</h2>
+ * <p>占有時間・攻側の同時本数・再設置クールダウンは 1.6 から<b>戦争ごとのルール</b>
+ * （宣戦GUIで設定・{@code {wars}} のスナップショット）。それ以外は config。
  * <ul>
  *   <li>旗 = 任意のバナー。防衛国の領土チャンクにだけ立てられる（コアのチャンクは対象外）</li>
- *   <li>下が固体・チャンク地表高±10以内・1チャンク1本（UNIQUE 制約が最終防衛）・攻側同時2本まで</li>
- *   <li>破壊後60秒は同チャンクに再設置できない</li>
+ *   <li>下が固体・チャンク地表高±10以内・1チャンク1本（UNIQUE 制約が最終防衛）・攻側同時本数はルール（既定2本）</li>
+ *   <li>破壊後はルールの秒数（既定60秒）同チャンクに再設置できない</li>
  *   <li>攻側在圏（半径20ブロック・生存者）で +1/秒。攻側不在かつ防側在圏で -2/秒（0未満にしない）</li>
- *   <li>300秒到達で CAPTURED。CAPTURED チャンクに防衛側が旗を立てると同ルールで奪還（RECAPTURING）</li>
+ *   <li>ルールの占有時間（既定300秒）到達で CAPTURED。CAPTURED チャンクに防衛側が旗を立てると同ルールで奪還（RECAPTURING）</li>
  *   <li>旗の周囲 3x3x3 はブロック設置不可（埋め殺し禁止）。旗ブロック自体の通常破壊は正規手段</li>
  * </ul>
  *
@@ -66,7 +68,7 @@ import org.joml.Vector3f;
  *
  * <h2>占領勝利の終戦遷移について</h2>
  * <p>{@code {wars}} の勝利遷移は WarManager の管轄。占領数が必要数
- * （{@code clamp(ceil(防衛領土数×0.5), 3, 8)}）に達したかの判定はここ
+ * （戦争ごとの必要占有量ルール。計算は {@link #requiredCaptures}）に達したかの判定はここ
  * （{@link #isOccupationComplete}）が持ち、終戦遷移そのものは
  * {@link WarManager#endByOccupation} へ渡す（到達の記録と放送はここで行う）。
  */
@@ -210,11 +212,11 @@ public class OccupationManager {
          return this.deny(player, "他の旗のすぐそばには設置できません。");
       }
 
-      if (!recapture && this.countRaisingFlags(war.getId()) >= this.maxRaisingFlags()) {
-         return this.deny(player, "同時に立てられる旗は " + this.maxRaisingFlags() + " 本までです。");
+      if (!recapture && this.countRaisingFlags(war.getId()) >= this.maxRaisingFlags(war)) {
+         return this.deny(player, "同時に立てられる旗は " + this.maxRaisingFlags(war) + " 本までです。");
       }
 
-      long cooldownLeft = this.replaceCooldownLeft(war.getId(), world, cx, cz);
+      long cooldownLeft = this.replaceCooldownLeft(war, world, cx, cz);
       if (cooldownLeft > 0L) {
          return this.deny(player, "このチャンクは旗が折られた直後です。あと約 " + cooldownLeft + " 秒で再設置できます。");
       }
@@ -412,7 +414,6 @@ public class OccupationManager {
          return; // 緊急停止中は旗を進めない（逆戻りもしない。タスクは維持して解除後に再開）
       }
 
-      int cap = this.captureSeconds();
       int radiusSq = this.presenceRadius() * this.presenceRadius();
 
       for (WarFlag flag : new ArrayList<>(this.activeFlags.values())) {
@@ -421,6 +422,9 @@ public class OccupationManager {
             // 終戦の後始末はフック側でやる。ここでは進めないだけ
             continue;
          }
+
+         // 占有時間は戦争ごとのルール（1.6）なので、旗の属する戦争から引く
+         int cap = this.captureSeconds(war);
 
          World world = Bukkit.getWorld(flag.getWorld());
          if (world == null || !world.isChunkLoaded(flag.getChunkX(), flag.getChunkZ())) {
@@ -655,7 +659,13 @@ public class OccupationManager {
    }
 
    /**
-    * 占領勝利に必要なチャンク数 = clamp(ceil(防衛領土数×0.5), 3, 8)（確定版 §4）。
+    * 占領勝利に必要なチャンク数。
+    *
+    * <p>戦争ごとのルール（1.6・必要占有量）から計算する。割合モード（RATIO）は
+    * {@code ceil(防衛領土数 × value/100)}、定数モード（CONSTANT）は {@code value}。
+    * どちらも従来どおり {@code [war.occupation.required-min, required-max]} と
+    * 防衛側領土数でクランプする。ルールを持たない古い戦争は従来式
+    * {@code ceil(防衛領土数 × war.occupation.required-ratio)} のまま。
     *
     * <p>{@code {wars}} に開戦時の領土数の列は無いので、この戦争を初めて評価した時点の
     * 防衛側領土数（CLAIM+SPOILS）で確定し、以後は固定する。旗の進行はワールドを持つ
@@ -664,8 +674,24 @@ public class OccupationManager {
    public int requiredCaptures(War war) {
       return this.requiredByWar.computeIfAbsent(war.getId(), id -> {
          int defCount = this.plugin.getTerritoryManager().getTotalChunkCount(war.getDefenderId());
-         int required = (int)Math.ceil(defCount * this.requiredRatio());
-         return Math.max(this.requiredMin(), Math.min(this.requiredMax(), required));
+         WarRules rules = war.getRules();
+         WarRules.OccupationRequirement occ = rules != null ? rules.occupation() : null;
+         int required;
+         if (occ == null || occ.mode() == null || occ.value() <= 0) {
+            required = (int)Math.ceil(defCount * this.requiredRatio());
+         } else if (occ.mode() == WarRules.OccupationRequirement.Mode.CONSTANT) {
+            required = occ.value();
+         } else {
+            required = (int)Math.ceil(defCount * (occ.value() / 100.0));
+         }
+
+         required = Math.max(this.requiredMin(), Math.min(this.requiredMax(), required));
+         if (defCount > 0) {
+            // 定数モードで防衛側の全領土数を超える要求になっても、達成不能にはしない
+            required = Math.min(required, defCount);
+         }
+
+         return required;
       });
    }
 
@@ -1037,7 +1063,7 @@ public class OccupationManager {
    }
 
    /** 直近に折られた旗からの再設置クールダウンの残り秒数。0 以下なら設置可。 */
-   private long replaceCooldownLeft(int warId, String world, int cx, int cz) {
+   private long replaceCooldownLeft(War war, String world, int cx, int cz) {
       String endedAt = null;
 
       try (
@@ -1049,7 +1075,7 @@ public class OccupationManager {
             )
          );
       ) {
-         ps.setInt(1, warId);
+         ps.setInt(1, war.getId());
          ps.setString(2, world);
          ps.setInt(3, cx);
          ps.setInt(4, cz);
@@ -1069,7 +1095,7 @@ public class OccupationManager {
       try {
          LocalDateTime ended = LocalDateTime.parse(endedAt);
          long elapsed = Duration.between(ended, LocalDateTime.now()).getSeconds();
-         return this.replaceCooldownSeconds() - elapsed;
+         return this.replaceCooldownSeconds(war) - elapsed;
       } catch (DateTimeParseException e) {
          return 0L;
       }
@@ -1164,9 +1190,16 @@ public class OccupationManager {
       return this.plugin.getDatabaseManager().sql(template);
    }
 
-   // ---- ゲーム数値（全部 config。演習で調整する前提。既定は確定版 §4） ----
+   // ---- ゲーム数値。占有時間・同時本数・再設置クールダウンは 1.6 から戦争ごとのルール
+   //      （宣戦GUIで設定・{wars} のスナップショット）。ルールを持たない古い戦争だけ
+   //      従来の war.flag.* へ退避する。それ以外は従来どおり config 直読み ----
 
-   private int captureSeconds() {
+   private int captureSeconds(War war) {
+      WarRules rules = war != null ? war.getRules() : null;
+      if (rules != null && rules.flagCaptureSeconds() > 0) {
+         return rules.flagCaptureSeconds();
+      }
+
       return Math.max(1, this.plugin.getConfig().getInt("war.flag.capture-seconds", 300));
    }
 
@@ -1174,11 +1207,21 @@ public class OccupationManager {
       return Math.max(1, this.plugin.getConfig().getInt("war.flag.presence-radius", 20));
    }
 
-   private int maxRaisingFlags() {
+   private int maxRaisingFlags(War war) {
+      WarRules rules = war != null ? war.getRules() : null;
+      if (rules != null && rules.flagMaxActive() > 0) {
+         return rules.flagMaxActive();
+      }
+
       return Math.max(1, this.plugin.getConfig().getInt("war.flag.max-active", 2));
    }
 
-   private int replaceCooldownSeconds() {
+   private int replaceCooldownSeconds(War war) {
+      WarRules rules = war != null ? war.getRules() : null;
+      if (rules != null && rules.flagCooldownSeconds() >= 0) {
+         return rules.flagCooldownSeconds();
+      }
+
       return Math.max(0, this.plugin.getConfig().getInt("war.flag.replace-cooldown-seconds", 60));
    }
 

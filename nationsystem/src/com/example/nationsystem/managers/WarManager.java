@@ -82,11 +82,15 @@ public class WarManager {
    /** {@code {wars}} の全列。読み戻しは必ずこの列並びで行う（{@link #readWar}）。 */
    static final String WAR_SELECT = "SELECT id, attacker_id, defender_id, status, victory, protection_off, looting_allowed,"
       + " max_combatants, scheduled_start, reparation_cap, practice_mode, attacker_core_hits, defender_core_hits,"
-      + " core_max_hits, attacker_core_uuid, defender_core_uuid, noshow_count, winner_id, declared_at, started_at, ended_at, version"
+      + " core_max_hits, attacker_core_uuid, defender_core_uuid, noshow_count, winner_id, declared_at, started_at, ended_at, version,"
+      + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
+      + " rule_occupation_mode, rule_occupation_value"
       + " FROM {wars}";
 
    private static final String PROPOSAL_SELECT = "SELECT id, attacker_id, defender_id, victory, protection_off, looting_allowed,"
-      + " max_combatants, scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at"
+      + " max_combatants, scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at,"
+      + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
+      + " rule_occupation_mode, rule_occupation_value"
       + " FROM {war_proposals}";
 
    /**
@@ -179,6 +183,8 @@ public class WarManager {
          return List.of("新しい宣戦フロー（features.war-rules-gui）は無効です。");
       }
 
+      // 数値ルールは limits の範囲へ丸めてから使う（範囲外はエラーではなく丸める）
+      rules = this.applyRuleLimits(rules, false);
       List<String> errors = WarRules.validate(rules);
       if (!errors.isEmpty()) {
          return errors;
@@ -253,6 +259,9 @@ public class WarManager {
          return List.of("開戦事由による宣戦（features.war-justification）は無効です。");
       }
 
+      // 一方的宣戦では5つの数値ルールを変更できない。GUI 以外の経路から何が来ても
+      // サーバー既定値（war.limits.* の default）で上書きする（略奪OFF固定と同じ扱い）
+      rules = this.applyRuleLimits(rules, true);
       List<String> errors = new ArrayList<>(WarRules.validate(rules));
       if (rules != null && rules.lootingAllowed()) {
          errors.add("事由による宣戦では略奪（コンテナ保護の解除）は選べません。");
@@ -994,7 +1003,10 @@ public class WarManager {
 
    private void tickActive(War war, LocalDateTime now, long nowMs) {
       LocalDateTime startedAt = war.getStartedAt();
-      if (startedAt != null && Duration.between(startedAt, now).toMinutes() >= this.plugin.getConfigManager().warCombatMinutes) {
+      WarRules rules = war.getRules();
+      // 戦闘時間の上限は戦争ごとのルール（1.6）。ルールを持たない行（理論上ない）だけ config へ退避
+      int combatMinutes = rules != null && rules.combatMinutes() > 0 ? rules.combatMinutes() : this.plugin.getConfigManager().warCombatMinutes;
+      if (startedAt != null && Duration.between(startedAt, now).toMinutes() >= combatMinutes) {
          // 時間切れは防衛側の勝利（確定版 §4）
          this.attemptEndActive(
             war,
@@ -1007,7 +1019,6 @@ public class WarManager {
          return;
       }
 
-      WarRules rules = war.getRules();
       if (rules != null && rules.victory() == WarRules.VictoryCondition.CORE) {
          this.tickCoreRegen(war, true, nowMs);
          this.tickCoreRegen(war, false, nowMs);
@@ -1899,7 +1910,7 @@ public class WarManager {
          ResultSet rs = ps.executeQuery();
 
          while (rs.next()) {
-            loaded.add(readWar(rs));
+            loaded.add(readWar(rs, this.plugin.getConfigManager()));
          }
       } catch (SQLException e) {
          this.plugin.getLogger().warning("進行中の戦争の読み込みに失敗しました: " + e.getMessage());
@@ -1964,8 +1975,13 @@ public class WarManager {
    // DB ヘルパー
    // ==================================================================
 
-   /** {@link #WAR_SELECT} の列並びで {@code {wars}} の1行を読む。WarSyncManager と共用。 */
-   static War readWar(ResultSet rs) throws SQLException {
+   /**
+    * ルールのスナップショット列を読む。{@code {wars}} と {@code {war_proposals}} で列名が同じなので共用。
+    *
+    * <p>数値ルール（1.6）の列は 1.5 以前の既存行では NULL。NULL は「当時の既定で戦っていた」
+    * 扱いにするため、config（{@code war.limits.*} の default）で補完する。
+    */
+   private static WarRules readRules(ResultSet rs, ConfigManager cfg) throws SQLException {
       WarRules.VictoryCondition victory = WarRules.VictoryCondition.CORE;
       String victoryText = rs.getString("victory");
       if (victoryText != null) {
@@ -1976,15 +1992,62 @@ public class WarManager {
          }
       }
 
-      WarRules rules = new WarRules(
+      int flagCaptureSeconds = rs.getInt("rule_flag_capture_seconds");
+      if (rs.wasNull() || flagCaptureSeconds <= 0) {
+         flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.def;
+      }
+
+      int combatMinutes = rs.getInt("rule_combat_minutes");
+      if (rs.wasNull() || combatMinutes <= 0) {
+         combatMinutes = cfg.warLimitCombatMinutes.def;
+      }
+
+      int flagMaxActive = rs.getInt("rule_flag_max_active");
+      if (rs.wasNull() || flagMaxActive <= 0) {
+         flagMaxActive = cfg.warLimitFlagMaxActive.def;
+      }
+
+      int flagCooldownSeconds = rs.getInt("rule_flag_cooldown_seconds");
+      if (rs.wasNull() || flagCooldownSeconds < 0) {
+         flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.def;
+      }
+
+      WarRules.OccupationRequirement.Mode mode = WarRules.OccupationRequirement.Mode.RATIO;
+      String modeText = rs.getString("rule_occupation_mode");
+      if (modeText != null) {
+         try {
+            mode = WarRules.OccupationRequirement.Mode.valueOf(modeText);
+         } catch (IllegalArgumentException ignored) {
+            // 不明値は RATIO として扱う
+         }
+      }
+
+      int occupationValue = rs.getInt("rule_occupation_value");
+      if (rs.wasNull() || occupationValue <= 0) {
+         occupationValue = mode == WarRules.OccupationRequirement.Mode.CONSTANT
+            ? cfg.warLimitOccupationConstant.def
+            : cfg.warLimitOccupationRatioPercent.def;
+      }
+
+      return new WarRules(
          victory,
          rs.getInt("protection_off") != 0,
          rs.getInt("looting_allowed") != 0,
          rs.getInt("max_combatants"),
          rs.getString("scheduled_start"),
          rs.getLong("reparation_cap"),
-         rs.getInt("practice_mode") != 0
+         rs.getInt("practice_mode") != 0,
+         flagCaptureSeconds,
+         combatMinutes,
+         flagMaxActive,
+         flagCooldownSeconds,
+         new WarRules.OccupationRequirement(mode, occupationValue)
       );
+   }
+
+   /** {@link #WAR_SELECT} の列並びで {@code {wars}} の1行を読む。WarSyncManager / WarRestoreManager と共用。 */
+   static War readWar(ResultSet rs, ConfigManager cfg) throws SQLException {
+      WarRules rules = readRules(rs, cfg);
       War war = new War(rs.getInt("id"), rs.getInt("attacker_id"), rs.getInt("defender_id"), rules, rs.getInt("core_max_hits"));
       String statusText = rs.getString("status");
       if (statusText != null) {
@@ -2035,24 +2098,7 @@ public class WarManager {
    }
 
    private WarProposal readProposal(ResultSet rs) throws SQLException {
-      WarRules.VictoryCondition victory = WarRules.VictoryCondition.CORE;
-      String victoryText = rs.getString("victory");
-      if (victoryText != null) {
-         try {
-            victory = WarRules.VictoryCondition.valueOf(victoryText);
-         } catch (IllegalArgumentException ignored) {
-         }
-      }
-
-      WarRules rules = new WarRules(
-         victory,
-         rs.getInt("protection_off") != 0,
-         rs.getInt("looting_allowed") != 0,
-         rs.getInt("max_combatants"),
-         rs.getString("scheduled_start"),
-         rs.getLong("reparation_cap"),
-         rs.getInt("practice_mode") != 0
-      );
+      WarRules rules = readRules(rs, this.plugin.getConfigManager());
       int casusId = rs.getInt("casus_belli_id");
       Integer casus = rs.wasNull() ? null : casusId;
       return new WarProposal(
@@ -2087,7 +2133,9 @@ public class WarManager {
                this.sql(
                   "INSERT INTO {wars} (attacker_id, defender_id, status, victory, protection_off, looting_allowed, max_combatants,"
                      + " scheduled_start, reparation_cap, practice_mode, attacker_core_hits, defender_core_hits, core_max_hits,"
-                     + " noshow_count, declared_at, started_at, version) VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,0)"
+                     + " noshow_count, declared_at, started_at, rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active,"
+                     + " rule_flag_cooldown_seconds, rule_occupation_mode, rule_occupation_value, version)"
+                     + " VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,0)"
                ),
                Statement.RETURN_GENERATED_KEYS
             );
@@ -2106,6 +2154,12 @@ public class WarManager {
             ps.setInt(12, noshowCount);
             ps.setString(13, declaredAt.toString());
             ps.setString(14, prepStartedAt != null ? prepStartedAt.toString() : null);
+            ps.setInt(15, rules.flagCaptureSeconds());
+            ps.setInt(16, rules.combatMinutes());
+            ps.setInt(17, rules.flagMaxActive());
+            ps.setInt(18, rules.flagCooldownSeconds());
+            ps.setString(19, rules.occupation().mode().name());
+            ps.setInt(20, rules.occupation().value());
             ps.executeUpdate();
 
             try (ResultSet rs = ps.getGeneratedKeys()) {
@@ -2197,8 +2251,10 @@ public class WarManager {
          PreparedStatement ps = conn.prepareStatement(
             this.sql(
                "INSERT INTO {war_proposals} (attacker_id, defender_id, victory, protection_off, looting_allowed, max_combatants,"
-                  + " scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at)"
-                  + " VALUES (?,?,?,?,?,?,?,?,?,NULL,'PENDING',?,?)"
+                  + " scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at,"
+                  + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
+                  + " rule_occupation_mode, rule_occupation_value)"
+                  + " VALUES (?,?,?,?,?,?,?,?,?,NULL,'PENDING',?,?,?,?,?,?,?,?)"
             ),
             Statement.RETURN_GENERATED_KEYS
          );
@@ -2214,6 +2270,12 @@ public class WarManager {
          ps.setInt(9, rules.practiceMode() ? 1 : 0);
          ps.setString(10, createdAt.toString());
          ps.setString(11, expiresAt.toString());
+         ps.setInt(12, rules.flagCaptureSeconds());
+         ps.setInt(13, rules.combatMinutes());
+         ps.setInt(14, rules.flagMaxActive());
+         ps.setInt(15, rules.flagCooldownSeconds());
+         ps.setString(16, rules.occupation().mode().name());
+         ps.setInt(17, rules.occupation().value());
          ps.executeUpdate();
 
          try (ResultSet rs = ps.getGeneratedKeys()) {
@@ -2392,6 +2454,69 @@ public class WarManager {
       }
 
       return errors;
+   }
+
+   /**
+    * 5つの数値ルール（1.6）を config の limits（{@code war.limits.*}）へそろえる。
+    *
+    * <p>GUI 以外の経路（将来の API 呼び出し）から範囲外の値が来ても、エラーにせず
+    * [min, max] へ丸める。事由による一方的宣戦（{@code forceDefaults=true}）では
+    * プレイヤーが変更できない項目なので、丸めではなくサーバー既定値で上書きする。
+    * 占有量の指定が無い（null）ときは割合モードの既定値を入れる。
+    *
+    * @param rules null なら null のまま返す（null の拒否は {@link WarRules#validate} の役目）
+    */
+   private WarRules applyRuleLimits(WarRules rules, boolean forceDefaults) {
+      if (rules == null) {
+         return null;
+      }
+
+      ConfigManager cfg = this.plugin.getConfigManager();
+      int flagCaptureSeconds;
+      int combatMinutes;
+      int flagMaxActive;
+      int flagCooldownSeconds;
+      WarRules.OccupationRequirement occupation;
+      if (forceDefaults) {
+         flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.def;
+         combatMinutes = cfg.warLimitCombatMinutes.def;
+         flagMaxActive = cfg.warLimitFlagMaxActive.def;
+         flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.def;
+         occupation = new WarRules.OccupationRequirement(
+            WarRules.OccupationRequirement.Mode.RATIO, cfg.warLimitOccupationRatioPercent.def
+         );
+      } else {
+         flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.clamp(rules.flagCaptureSeconds());
+         combatMinutes = cfg.warLimitCombatMinutes.clamp(rules.combatMinutes());
+         flagMaxActive = cfg.warLimitFlagMaxActive.clamp(rules.flagMaxActive());
+         flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.clamp(rules.flagCooldownSeconds());
+         WarRules.OccupationRequirement given = rules.occupation();
+         if (given == null || given.mode() == null) {
+            occupation = new WarRules.OccupationRequirement(
+               WarRules.OccupationRequirement.Mode.RATIO, cfg.warLimitOccupationRatioPercent.def
+            );
+         } else {
+            ConfigManager.RuleLimit limit = given.mode() == WarRules.OccupationRequirement.Mode.CONSTANT
+               ? cfg.warLimitOccupationConstant
+               : cfg.warLimitOccupationRatioPercent;
+            occupation = new WarRules.OccupationRequirement(given.mode(), limit.clamp(given.value()));
+         }
+      }
+
+      return new WarRules(
+         rules.victory(),
+         rules.protectionOff(),
+         rules.lootingAllowed(),
+         rules.maxCombatants(),
+         rules.scheduledStart(),
+         rules.reparationCap(),
+         rules.practiceMode(),
+         flagCaptureSeconds,
+         combatMinutes,
+         flagMaxActive,
+         flagCooldownSeconds,
+         occupation
+      );
    }
 
    /** 布告費用を DB の最新残高で引き落とす。旧フロー requestWar と同じ手順。 */

@@ -11,19 +11,25 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 /**
  * 開戦事由（casus belli）の付与・消費・剥奪（2026-08-08 戦争システム再設計 §4 事由）。
  *
- * <p>状態はすべて {@code {casus_belli}} に置き、メモリには何も持たない。3台（main / hub / sigen）の
+ * <p>事由の在庫はすべて {@code {casus_belli}} に置く。3台（main / hub / sigen）の
  * どこで死んでも・どこで宣戦しても同じ在庫が見えるようにするため。消費は
  * {@code applyBalanceDelta} と同じ「条件付き UPDATE の影響行数=1」で排他するので、
  * 2台が同時に同じ事由で宣戦しても片方しか通らない。
+ * 例外は相互戦闘除外の PvP ダメージ履歴だけで、これはサーバー単位のメモリに持つ
+ * （毎ダメージで DB を叩けないし、殴られてから60秒以内にサーバーを跨いで殺される状況は
+ * 実運用上ない前提）。
  *
  * <h2>PK 付与の悪用対策</h2>
  * <ul>
+ *   <li>相互戦闘除外: 被害者が直近 window 秒（既定60）以内に加害者へダメージを与えていたら
+ *       付与しない（乱闘・合意の上の戦闘は対象外。狩られただけの被害者だけが事由を得る）</li>
  *   <li>(加害者, 被害者) の UUID ペアは24時間に1件まで（同じ相手を殺し続けて量産させない）</li>
  *   <li>(獲得国, 対象国) の未消費在庫は3件まで</li>
  *   <li>加害者が今の国に入って72時間未満なら付与しない（帰化直後の工作員対策）。
@@ -32,16 +38,23 @@ import org.bukkit.entity.Player;
  *
  * <h2>未実装（既知の制限）</h2>
  * <ul>
- *   <li>相互戦闘除外（被害者が先に手を出していたら事由なし）。判定は {@code getKiller()} だけの
- *       素朴版で、どちらが先制したかを見ていない</li>
  *   <li>間接キル（溶岩・落下など {@code getKiller()} が null になるもの）は拾わない（§5-10）</li>
  *   <li>期限切れの明示イベントは記録しない。{@code {casus_belli}} に状態列が無く、
  *       期限は付与イベントの detail（expiresAt）から追えるため</li>
  * </ul>
  */
 public class CasusBelliManager {
+   /** PvP ダメージ履歴の遅延掃除に入るエントリ数の目安。超えたら記録のついでに期限切れを一掃する。 */
+   private static final int PVP_DAMAGE_SWEEP_THRESHOLD = 1000;
+
    private final NationPlugin plugin;
    private final WarEventLog eventLog;
+   /**
+    * PvP ダメージ履歴。「加害者UUID|被害者UUID」→ 記録時刻（{@link System#nanoTime}）。
+    * 相互戦闘除外の判定にだけ使う。単調時計なので tick 遅延や時刻合わせの影響を受けない
+    * （{@code lastAdvanceNanos} と同じ理由。OccupationManager 参照）。
+    */
+   private final ConcurrentHashMap<String, Long> pvpDamageNanos = new ConcurrentHashMap<>();
 
    public CasusBelliManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -87,6 +100,54 @@ public class CasusBelliManager {
    /** 帰化猶予（時間）。キー {@code war.casus.naturalization-grace-hours}（既定 72）。 */
    private int graceHours() {
       return Math.max(0, this.plugin.getConfig().getInt("war.casus.naturalization-grace-hours", 72));
+   }
+
+   /** 相互戦闘とみなす窓（秒）。キー {@code war.casus.mutual-combat-window-seconds}（既定 60）。 */
+   private int mutualCombatWindowSeconds() {
+      return Math.max(1, this.plugin.getConfig().getInt("war.casus.mutual-combat-window-seconds", 60));
+   }
+
+   // ---- 相互戦闘除外（PvP ダメージ履歴はこのサーバーのメモリだけに持つ） ----
+
+   /**
+    * PvP ダメージを記録する（CombatListener の MONITOR ハンドラから毎ダメージ呼ばれる）。
+    *
+    * <p>hot path なので Map への put 以上のことは基本しない。肥大対策として、
+    * エントリ数が {@link #PVP_DAMAGE_SWEEP_THRESHOLD} を超えたときだけ期限切れを一掃する
+    * （専用タイマーは立てない）。
+    */
+   public void recordPvpDamage(UUID damager, UUID victim) {
+      if (damager == null || victim == null || damager.equals(victim)) {
+         return;
+      }
+
+      long now = System.nanoTime();
+      this.pvpDamageNanos.put(damager + "|" + victim, now);
+
+      if (this.pvpDamageNanos.size() > PVP_DAMAGE_SWEEP_THRESHOLD) {
+         long windowNanos = this.mutualCombatWindowSeconds() * 1_000_000_000L;
+         this.pvpDamageNanos.values().removeIf(recorded -> now - recorded > windowNanos);
+      }
+   }
+
+   /**
+    * 「victim が killer に、直近 window 秒以内にダメージを与えていた」なら true。
+    *
+    * <p>判定は「victim が先に殴った側か」ではなく「victim → killer のダメージが window 内に
+    * あるか」。乱闘では双方向に記録が付くので、どちらが死んでも事由なしになる（意図どおり。
+    * 合意の上の戦闘は事由の対象外で、狩られただけの被害者だけが事由を得る）。
+    */
+   public boolean wasMutualCombat(UUID killer, UUID victim) {
+      if (killer == null || victim == null) {
+         return false;
+      }
+
+      Long recorded = this.pvpDamageNanos.get(victim + "|" + killer);
+      if (recorded == null) {
+         return false;
+      }
+
+      return System.nanoTime() - recorded <= this.mutualCombatWindowSeconds() * 1_000_000_000L;
    }
 
    // ---- 参照系 ----
@@ -221,6 +282,19 @@ public class CasusBelliManager {
       }
 
       if (killerNationId <= 0 || victimNationId <= 0 || killerNationId == victimNationId) {
+         return 0;
+      }
+
+      // (0) 相互戦闘除外: 被害者が直近 window 内に加害者へダメージを与えていたら付与しない。
+      //     デデュープより前に見る。付与されなかった理由を運営が後から追えるよう {war_events} に残す。
+      if (this.wasMutualCombat(killer, victim)) {
+         this.eventLog.record(
+            0,
+            "CASUS_DENIED_MUTUAL",
+            killer,
+            "{\"killer\":\"" + killer + "\",\"victim\":\"" + victim + "\",\"holder\":" + victimNationId + ",\"target\":" + killerNationId + "}",
+            false
+         );
          return 0;
       }
 

@@ -92,6 +92,19 @@ public class ConfigManager {
    public int warScheduleWindowStartHour;
    /** 開戦時刻に指定できる時間帯の終了時（この時ちょうどまで可）。キー {@code war.schedule-window-end-hour}。 */
    public int warScheduleWindowEndHour;
+   // ---- 宣戦GUIの数値ルール（1.6）。プレイヤーが戦争ごとに選ぶ値の範囲を OP が管理する ----
+   /** 旗の占有時間（秒）。キー {@code war.limits.flag-capture-seconds}。 */
+   public ConfigManager.RuleLimit warLimitFlagCaptureSeconds;
+   /** 戦闘時間の上限（分）。キー {@code war.limits.combat-minutes}。 */
+   public ConfigManager.RuleLimit warLimitCombatMinutes;
+   /** 旗の同時本数。キー {@code war.limits.flag-max-active}。 */
+   public ConfigManager.RuleLimit warLimitFlagMaxActive;
+   /** 旗の再設置クールダウン（秒）。キー {@code war.limits.flag-cooldown-seconds}。 */
+   public ConfigManager.RuleLimit warLimitFlagCooldownSeconds;
+   /** 必要占有量（割合モード・%）。キー {@code war.limits.occupation-ratio-percent}。 */
+   public ConfigManager.RuleLimit warLimitOccupationRatioPercent;
+   /** 必要占有量（定数モード・チャンク数）。キー {@code war.limits.occupation-constant}。 */
+   public ConfigManager.RuleLimit warLimitOccupationConstant;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
    /** レベル -> 領有できるチャンク数の上限。config の {@code levels.<lv>.max-chunks}。 */
@@ -233,6 +246,53 @@ public class ConfigManager {
       this.warScheduleMaxHours = Math.max(1, config.getInt("war.schedule-max-hours", 48));
       this.warScheduleWindowStartHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-start-hour", 19)));
       this.warScheduleWindowEndHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-end-hour", 23)));
+      // 宣戦GUIの数値ルールの範囲（1.6）。キー省略時の既定はここに書いた4値
+      this.warLimitFlagCaptureSeconds = readLimit(config, "war.limits.flag-capture-seconds", 300, 60, 600, 60);
+      this.warLimitCombatMinutes = readLimit(config, "war.limits.combat-minutes", 30, 10, 60, 5);
+      this.warLimitFlagMaxActive = readLimit(config, "war.limits.flag-max-active", 2, 1, 4, 1);
+      this.warLimitFlagCooldownSeconds = readLimit(config, "war.limits.flag-cooldown-seconds", 60, 10, 300, 30);
+      this.warLimitOccupationRatioPercent = readLimit(config, "war.limits.occupation-ratio-percent", 25, 25, 100, 25);
+      this.warLimitOccupationConstant = readLimit(config, "war.limits.occupation-constant", 5, 1, 20, 1);
+   }
+
+   /**
+    * {@code war.limits.<項目>} の default / min / max / step を読む。
+    * 手書きで壊れた値（min &gt; max、範囲外の default、0 以下の step）は
+    * 起動不能にせず、矛盾しない形へ寄せて読む。
+    */
+   private static ConfigManager.RuleLimit readLimit(FileConfiguration config, String key, int def, int min, int max, int step) {
+      int loadedMin = Math.max(0, config.getInt(key + ".min", min));
+      int loadedMax = Math.max(loadedMin, config.getInt(key + ".max", max));
+      int loadedDef = Math.max(loadedMin, Math.min(loadedMax, config.getInt(key + ".default", def)));
+      int loadedStep = Math.max(1, config.getInt(key + ".step", step));
+      return new ConfigManager.RuleLimit(loadedDef, loadedMin, loadedMax, loadedStep);
+   }
+
+   /**
+    * 宣戦GUIの数値ルール1項目の範囲。config の {@code war.limits.*} の4値（1.6）。
+    *
+    * <p>プレイヤーが選ぶのは [min, max] の間だけで、GUI のクリック1回で step ずつ動く。
+    * GUI 以外の経路から範囲外の値が来ても、{@link #clamp} で丸める（エラーにしない）。
+    */
+   public static final class RuleLimit {
+      /** 既定値。GUI を開いたときの初期値で、事由による一方的宣戦ではこの値に固定される。 */
+      public final int def;
+      public final int min;
+      public final int max;
+      /** クリック1回あたりの増減幅。 */
+      public final int step;
+
+      RuleLimit(int def, int min, int max, int step) {
+         this.def = def;
+         this.min = min;
+         this.max = max;
+         this.step = step;
+      }
+
+      /** 値を [min, max] へ丸める。 */
+      public int clamp(int value) {
+         return Math.max(this.min, Math.min(this.max, value));
+      }
    }
 
    /**

@@ -282,7 +282,7 @@ public class WarRestoreManager {
          ResultSet rs = ps.executeQuery();
 
          while (rs.next()) {
-            wars.add(WarManager.readWar(rs));
+            wars.add(WarManager.readWar(rs, this.plugin.getConfigManager()));
          }
       } catch (SQLException e) {
          this.plugin.getLogger().warning("保護解除対象の戦争の読み込みに失敗しました: " + e.getMessage());

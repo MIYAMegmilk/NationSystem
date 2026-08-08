@@ -1,5 +1,5 @@
 name: NationSystem
-version: 1.5.1
+version: 1.6
 main: com.example.nationsystem.NationPlugin
 api-version: '1.21'
 prefix: NationSystem

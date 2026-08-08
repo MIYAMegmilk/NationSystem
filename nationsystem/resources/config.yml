@@ -119,6 +119,9 @@ war:
     stock-limit: 3
     # 移籍直後のプレイヤーの PK を事由にしない猶予（時間）
     naturalization-grace-hours: 72
+    # 相互戦闘の除外: 殺された側がこの秒数以内に殺した側へダメージを与えていたら
+    # 事由を付与しない（先制攻撃の返り討ち・合意の乱闘を事由にしないため）
+    mutual-combat-window-seconds: 60
 
   # 旗（占領。1チャンク1本。コアチャンクは占領対象外）
   flag:
@@ -140,10 +143,36 @@ war:
 
   # 占領（勝利条件 OCCUPATION）
   # 占領勝利ライン = clamp(ceil(防衛側の領土数 × required-ratio), required-min, required-max)
+  # required-ratio は 1.6 以降、宣戦GUIの必要占有量ルールを持たない古い戦争にだけ使われる。
+  # required-min / required-max は 1.6 以降も全戦争の最終クランプとして効く
   occupation:
     required-ratio: 0.5
     required-min: 3
     required-max: 8
+
+  # 宣戦GUIでプレイヤー（国の代表）が戦争ごとに設定できる数値ルールの範囲（1.6）。
+  # 各項目は default / min / max / step の4値を持ち、上限・下限・刻みは OP がここで管理する。
+  #   default … GUI を開いたときの初期値。事由による一方的宣戦ではこの値で固定される
+  #   min / max … プレイヤーが選べる下限と上限（範囲外の値が渡されても丸められる）
+  #   step … GUI のクリック1回あたりの増減幅
+  # 設定した値は宣戦時に {wars} へスナップショットされ、戦争の途中でここを変えても
+  # 進行中の戦争には影響しない。上の war.flag.* / war.combat-minutes は
+  # 1.5 以前に始まった（ルール列を持たない）戦争への退避値として残している
+  limits:
+    # 旗の占有時間（秒）。旗を立て切るまでの秒数
+    flag-capture-seconds: {default: 300, min: 60, max: 600, step: 60}
+    # 戦闘時間の上限（分）。時間切れは防衛側の勝利
+    combat-minutes: {default: 30, min: 10, max: 60, step: 5}
+    # 攻撃側が同時に立てられる旗の本数
+    flag-max-active: {default: 2, min: 1, max: 4, step: 1}
+    # 旗が折られたチャンクへ再設置できるまでの秒数
+    flag-cooldown-seconds: {default: 60, min: 10, max: 300, step: 30}
+    # 必要占有量（割合モード）。必要数 = ceil(防衛側の領土数 × この% / 100)
+    occupation-ratio-percent: {default: 25, min: 25, max: 100, step: 25}
+    # 必要占有量（定数モード）。GUI のシフトクリックで割合モードと切り替えられる
+    occupation-constant: {default: 5, min: 1, max: 20, step: 1}
+    # どちらのモードでも、必要数は最終的に war.occupation.required-min〜required-max と
+    # 防衛側の領土数の範囲へ丸められる
 
   # 参戦タグ（戦域に入ってから5分間）中に拒否するサーバー転送コマンド。
   # /velocity:server のような名前空間付きも、コロン以降のコマンド名で突き合わせて拾う
