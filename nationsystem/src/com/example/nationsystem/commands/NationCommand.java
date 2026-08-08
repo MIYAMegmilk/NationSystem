@@ -156,17 +156,36 @@ public class NationCommand implements TabExecutor {
             if (sub.equals("war") && args.length >= 2) {
                String action = args[1].toLowerCase();
                if (action.equals("declare") && args.length >= 3) {
+                  // 新フロー（1.5）ではルールを GUI で決めてから宣戦する。コマンド直宣戦は旧フローのみ
+                  if (this.plugin.getConfigManager().warRulesGuiEnabled) {
+                     player.sendMessage(Component.text("宣戦はルール設定込みで行います。「/n」でメニューを開き、宣戦布告から進めてください。", NamedTextColor.YELLOW));
+                     return true;
+                  }
+
                   this.plugin.getWarManager().requestWar(player, args[2]);
                   return true;
                }
 
                if (action.equals("accept")) {
-                  this.plugin.getWarManager().acceptWar(player);
+                  // 新フローの宣戦提案（DB）があればそちらを承諾。無ければ旧フローの申請を承諾
+                  Nation myNation = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+                  if (myNation != null && this.plugin.getWarManager().getPendingProposal(myNation.getId()) != null) {
+                     this.plugin.getWarManager().acceptProposal(player);
+                  } else {
+                     this.plugin.getWarManager().acceptWar(player);
+                  }
+
                   return true;
                }
 
                if (action.equals("refuse")) {
-                  this.plugin.getWarManager().refuseWar(player);
+                  Nation myNation = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+                  if (myNation != null && this.plugin.getWarManager().getPendingProposal(myNation.getId()) != null) {
+                     this.plugin.getWarManager().refuseProposal(player);
+                  } else {
+                     this.plugin.getWarManager().refuseWar(player);
+                  }
+
                   return true;
                }
 

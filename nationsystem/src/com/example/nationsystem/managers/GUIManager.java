@@ -7,6 +7,8 @@ import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.NationRole;
 import com.example.nationsystem.models.RolePermission;
 import com.example.nationsystem.models.War;
+import com.example.nationsystem.models.WarProposal;
+import com.example.nationsystem.models.WarRules;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -63,6 +65,8 @@ public class GUIManager {
    public final String ROLE_EDIT_TITLE = "役職の編集";
    public final String ROLE_ASSIGN_TITLE = "役職の割当";
    public final String ROLE_DELETE_TITLE = "役職削除の確認";
+   public final String WAR_RULES_TITLE = "宣戦ルールの設定";
+   public final String WAR_PROPOSAL_TITLE = "宣戦提案の確認";
 
    /**
     * ロール管理画面のアイテムに載せる目印。
@@ -76,6 +80,21 @@ public class GUIManager {
    public final NamespacedKey memberUuidKey;
    public final NamespacedKey roleActionKey;
    public final NamespacedKey permNameKey;
+   /**
+    * 宣戦ルール設定画面のアイテムに載せる操作名。
+    *
+    * <p>この画面はトグルのたびに作り直すので、Material や表示名で分岐すると
+    * ON/OFF で見た目を変えた瞬間に分岐が壊れる。ロール画面と同じく PDC の値で受ける。
+    * {@link com.example.nationsystem.listeners.GUIListener} が読む側なので名前を変えないこと。
+    */
+   public final NamespacedKey warActionKey;
+   /**
+    * 宣戦ルールの編集途中の値。プレイヤーごとに1つ。
+    *
+    * <p>確定して {@link WarRules} になるまでの一時置き場で、DB には書かない。
+    * 確定・取りやめで消し、対象国が変わったら作り直す。
+    */
+   private final Map<UUID, WarRulesDraft> warRulesDrafts = new HashMap<>();
 
    public GUIManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -83,6 +102,45 @@ public class GUIManager {
       this.memberUuidKey = new NamespacedKey(plugin, "member_uuid");
       this.roleActionKey = new NamespacedKey(plugin, "role_action");
       this.permNameKey = new NamespacedKey(plugin, "perm_name");
+      this.warActionKey = new NamespacedKey(plugin, "war_action");
+   }
+
+   /**
+    * 宣戦ルールの下書き。フィールドは {@link WarRules} の同名項目に対応する。
+    *
+    * <p>{@link com.example.nationsystem.listeners.GUIListener} がクリックのたびに書き換え、
+    * {@link #openWarDeclareRulesMenu} が表示に使う。record にしないのは編集途中の入れ物だから。
+    */
+   public static final class WarRulesDraft {
+      /** 宣戦の相手国。下書きの寿命はこの国への宣戦1回分。 */
+      public final int targetNationId;
+      public WarRules.VictoryCondition victory = WarRules.VictoryCondition.CORE;
+      public boolean protectionOff = false;
+      public boolean lootingAllowed = false;
+      /** 参戦人数の上限。0 は無制限。 */
+      public int maxCombatants = 0;
+      /** 開戦までの時間（時間）。null は即時開戦（相手の同意が要る）。 */
+      public Integer startHours = 24;
+      public boolean practiceMode = false;
+      /**
+       * 最後に画面を作った時点で、使える事由があったか。確定ボタンの表示に使う。
+       * 表示と実際に呼ぶ経路がずれないよう、確定時には必ず引き直して突き合わせること。
+       */
+      public boolean casus = false;
+
+      public WarRulesDraft(int targetNationId) {
+         this.targetNationId = targetNationId;
+      }
+   }
+
+   /** プレイヤーの宣戦ルール下書き。無ければ null。 */
+   public WarRulesDraft getWarRulesDraft(UUID player) {
+      return this.warRulesDrafts.get(player);
+   }
+
+   /** 宣戦ルール下書きを破棄する。確定・取りやめの両方で呼ぶ。 */
+   public void clearWarRulesDraft(UUID player) {
+      this.warRulesDrafts.remove(player);
    }
 
    /**
@@ -460,12 +518,17 @@ public class GUIManager {
    }
 
    public void openWarMenu(Player p) {
-      Inventory inv = this.createGui(54, MiniMessage.miniMessage().deserialize("<red><bold>宣戦布告対象を選択</bold></red>"));
+      // 旧来はタイトル連鎖（GENERIC）で捌いて即 requestWar していたが、宣戦はルール設定を
+      // 挟む形に変わったので holder の Screen で受ける。タイトル連鎖側の同名分岐には
+      // もう到達しない（連鎖そのものには手を入れない）。
+      Inventory inv = this.createGui(
+         54, MiniMessage.miniMessage().deserialize("<red><bold>宣戦布告対象を選択</bold></red>"), NationGuiHolder.Screen.WAR_TARGET_SELECT, -1
+      );
       Nation my = this.plugin.getNationManager().getNationByLeader(p.getUniqueId());
 
       for (Nation n : this.plugin.getNationManager().getAllNations()) {
          if (my == null || n.getId() != my.getId()) {
-            inv.addItem(this.createItem(Material.RED_BANNER, "<yellow>" + n.getName() + "</yellow>", List.of("<gray>クリックで宣戦布告を申請</gray>")));
+            inv.addItem(this.createItem(Material.RED_BANNER, "<yellow>" + n.getName() + "</yellow>", List.of("<gray>クリックで戦争ルールの設定に進みます</gray>")));
          }
       }
 
@@ -594,6 +657,406 @@ public class GUIManager {
       inv.setItem(11, this.createItem(Material.LIME_WOOL, "<green>受諾</green>", List.of("")));
       inv.setItem(15, this.createItem(Material.RED_WOOL, "<red>拒否</red>", List.of("")));
       d.openInventory(inv);
+   }
+
+   /**
+    * 宣戦ルールの設定画面（{@link NationGuiHolder.Screen#WAR_DECLARE_RULES}）。
+    * 宣戦対象を選んだあとに開き、トグルのたびに作り直す。
+    *
+    * <p>選べない項目（4チャンク以下の国への占領・事由戦での略奪と即時開戦）は
+    * ガラス板に差し替えて PDC を載せない。押しても何も起きないので、
+    * リスナー側に「選べないはずの操作」の分岐を持たなくて済む。
+    *
+    * <p>事由の有無は開くたびに引き直す。編集中に他鯖で付与・消費されても、
+    * 確定ボタンの表示（一方的/提案）と実際に呼ぶ経路がずれないようにするため
+    * （最終的な突き合わせは確定クリック時にもう一度行う）。
+    */
+   public void openWarDeclareRulesMenu(Player player, int targetNationId) {
+      int myNationId = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (myNationId == -1) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>国家に所属していません。</red>"));
+         return;
+      }
+
+      Nation target = this.plugin.getNationManager().getNation(targetNationId);
+      if (target == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>対象の国家が見つかりません。既に解散した可能性があります。</red>"));
+         return;
+      }
+
+      WarRulesDraft draft = this.warRulesDrafts.get(player.getUniqueId());
+      if (draft == null || draft.targetNationId != targetNationId) {
+         draft = new WarRulesDraft(targetNationId);
+         this.warRulesDrafts.put(player.getUniqueId(), draft);
+      }
+
+      draft.casus = this.plugin.getCasusBelliManager().hasUsable(myNationId, targetNationId);
+      if (draft.casus) {
+         // 略奪ありは承諾戦争のみ。即時開戦は相手の同意が前提なので、どちらも事由戦では選べない
+         draft.lootingAllowed = false;
+         if (draft.startHours == null) {
+            draft.startHours = 24;
+         }
+      }
+
+      // 4チャンク以下の国は占領を選べない。編集中に相手の領土が減った場合もここで戻す
+      int targetChunks = this.plugin.getTerritoryManager().getChunkCount(targetNationId);
+      boolean occupationAvailable = targetChunks > 4;
+      if (!occupationAvailable && draft.victory == WarRules.VictoryCondition.OCCUPATION) {
+         draft.victory = WarRules.VictoryCondition.CORE;
+      }
+
+      Inventory inv = this.createGui(
+         36,
+         MiniMessage.miniMessage().deserialize("<red><bold>" + this.WAR_RULES_TITLE + "</bold></red>"),
+         NationGuiHolder.Screen.WAR_DECLARE_RULES,
+         targetNationId
+      );
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.PAPER,
+            "<white>宣戦対象: <yellow>" + target.getName() + "</yellow></white>",
+            List.of(
+               "<gray>領土: <white>" + targetChunks + " チャンク</white></gray>",
+               draft.casus
+                  ? "<red>事由あり: 一方的に宣戦できます（相手は拒否できません）</red>"
+                  : "<gray>事由なし: 相手代表の承諾が必要です</gray>",
+               "<dark_gray>確定するまで相手には何も送られません</dark_gray>"
+            )
+         )
+      );
+
+      // 勝利条件（10・11）。選択中は光らせる
+      boolean coreSelected = draft.victory == WarRules.VictoryCondition.CORE;
+      ItemStack core = this.tagString(
+         this.createItem(
+            Material.BEACON,
+            "<gold><bold>勝利条件: コア破壊</bold></gold>",
+            List.of(
+               "<gray>相手国のコアを破壊すれば勝利です。</gray>",
+               coreSelected ? "<green>現在: 選択中</green>" : "<yellow>クリックで選択</yellow>"
+            )
+         ),
+         this.warActionKey,
+         "victory_core"
+      );
+      if (coreSelected) {
+         this.glint(core);
+      }
+
+      inv.setItem(10, core);
+      if (occupationAvailable) {
+         ItemStack occ = this.tagString(
+            this.createItem(
+               Material.WHITE_BANNER,
+               "<gold><bold>勝利条件: 領土占領</bold></gold>",
+               List.of(
+                  "<gray>相手のチャンクに旗を立てて守り切ると占領できます。</gray>",
+                  "<gray>規定数を占領すれば勝利です。占領地は戦後あなたの国のものになります。</gray>",
+                  coreSelected ? "<yellow>クリックで選択</yellow>" : "<green>現在: 選択中</green>"
+               )
+            ),
+            this.warActionKey,
+            "victory_occupation"
+         );
+         if (!coreSelected) {
+            this.glint(occ);
+         }
+
+         inv.setItem(11, occ);
+      } else {
+         inv.setItem(
+            11,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>勝利条件: 領土占領</s></gray>",
+               List.of("<red>相手の領土が4チャンク以下のため選べません</red>")
+            )
+         );
+      }
+
+      // 保護解除（13）。ロール画面のトグルと同じ LIME_DYE / GRAY_DYE の見せ方
+      inv.setItem(
+         13,
+         this.tagString(
+            this.createItem(
+               draft.protectionOff ? Material.LIME_DYE : Material.GRAY_DYE,
+               draft.protectionOff ? "<green><bold>✔ 保護解除</bold></green>" : "<gray>✖ 保護解除</gray>",
+               List.of(
+                  "<gray>戦争中、両国の領土でブロック保護を解除します。</gray>",
+                  "<gray>壊された建築は戦後に自動で復元されます。</gray>",
+                  draft.protectionOff ? "<green>現在: 解除する</green>" : "<dark_gray>現在: 解除しない</dark_gray>",
+                  "<yellow>クリックで切り替え</yellow>"
+               )
+            ),
+            this.warActionKey,
+            "toggle_protection"
+         )
+      );
+
+      // 略奪（14）。事由による一方的宣戦では OFF 固定で触れない
+      if (draft.casus) {
+         inv.setItem(
+            14,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>略奪（コンテナ）</s></gray>",
+               List.of("<red>事由による一方的宣戦では選べません</red>", "<gray>略奪ありにできるのは承諾を得る戦争だけです。</gray>")
+            )
+         );
+      } else {
+         inv.setItem(
+            14,
+            this.tagString(
+               this.createItem(
+                  draft.lootingAllowed ? Material.LIME_DYE : Material.GRAY_DYE,
+                  draft.lootingAllowed ? "<green><bold>✔ 略奪（コンテナ）</bold></green>" : "<gray>✖ 略奪（コンテナ）</gray>",
+                  List.of(
+                     "<gray>チェストなどのコンテナ保護も解除します。</gray>",
+                     "<red>持ち出された中身は戦後も戻りません。</red>",
+                     draft.lootingAllowed ? "<green>現在: あり</green>" : "<dark_gray>現在: なし</dark_gray>",
+                     "<yellow>クリックで切り替え</yellow>"
+                  )
+               ),
+               this.warActionKey,
+               "toggle_looting"
+            )
+         );
+      }
+
+      // 演習モード（15）
+      inv.setItem(
+         15,
+         this.tagString(
+            this.createItem(
+               draft.practiceMode ? Material.LIME_DYE : Material.GRAY_DYE,
+               draft.practiceMode ? "<green><bold>✔ 演習モード</bold></green>" : "<gray>✖ 演習モード</gray>",
+               List.of(
+                  "<gray>費用なし・領土移転なし・すべて復元・戦績に残りません。</gray>",
+                  draft.practiceMode ? "<green>現在: 演習</green>" : "<dark_gray>現在: 通常の戦争</dark_gray>",
+                  "<yellow>クリックで切り替え</yellow>"
+               )
+            ),
+            this.warActionKey,
+            "toggle_practice"
+         )
+      );
+
+      // 参戦人数の上限（16）。クリックで 無制限 → 8 → 5 → 3 → 無制限 と巡回
+      inv.setItem(
+         16,
+         this.tagString(
+            this.createItem(
+               Material.PLAYER_HEAD,
+               "<blue><bold>参戦人数の上限</bold></blue>",
+               List.of(
+                  "<gray>現在: <white>" + (draft.maxCombatants == 0 ? "無制限" : draft.maxCombatants + "人") + "</white></gray>",
+                  "<yellow>クリックで切り替え（無制限 → 8 → 5 → 3）</yellow>"
+               )
+            ),
+            this.warActionKey,
+            "max_combatants"
+         )
+      );
+
+      // 開戦日時（19〜23）。時刻の 19〜23時JST への丸めは開戦処理側が行う
+      this.setStartTimeItem(inv, 19, draft, 6, "start_6");
+      this.setStartTimeItem(inv, 20, draft, 12, "start_12");
+      this.setStartTimeItem(inv, 21, draft, 24, "start_24");
+      this.setStartTimeItem(inv, 22, draft, 48, "start_48");
+      if (draft.casus) {
+         inv.setItem(
+            23,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>即時開戦</s></gray>",
+               List.of("<red>即時開戦には相手の同意が必要なため、</red>", "<red>事由による一方的宣戦では選べません</red>")
+            )
+         );
+      } else {
+         boolean nowSelected = draft.startHours == null;
+         ItemStack now = this.tagString(
+            this.createItem(
+               Material.CLOCK,
+               "<red><bold>即時開戦</bold></red>",
+               List.of(
+                  "<gray>相手代表が承諾するとすぐに開戦します。</gray>",
+                  nowSelected ? "<green>現在: 選択中</green>" : "<yellow>クリックで選択</yellow>"
+               )
+            ),
+            this.warActionKey,
+            "start_now"
+         );
+         if (nowSelected) {
+            this.glint(now);
+         }
+
+         inv.setItem(23, now);
+      }
+
+      // 確定（31）。事由の有無でボタンの意味が変わる
+      if (draft.casus) {
+         inv.setItem(
+            31,
+            this.tagString(
+               this.createItem(
+                  Material.RED_WOOL,
+                  "<red><bold>⚔ 一方的に宣戦する</bold></red>",
+                  List.of("<gray>事由を1つ消費します。相手は開戦もルールも拒否できません。</gray>", "<red>※取り消し不可</red>")
+               ),
+               this.warActionKey,
+               "confirm"
+            )
+         );
+      } else {
+         inv.setItem(
+            31,
+            this.tagString(
+               this.createItem(
+                  Material.LIME_WOOL,
+                  "<green><bold>✉ 提案を送る</bold></green>",
+                  List.of("<gray>このルールで相手代表に宣戦を提案します。</gray>", "<gray>相手が承諾すると成立します。</gray>")
+               ),
+               this.warActionKey,
+               "confirm"
+            )
+         );
+      }
+
+      inv.setItem(35, this.tagString(this.createItem(Material.BARRIER, "<red><bold>やめる</bold></red>", List.of("")), this.warActionKey, "cancel"));
+      player.openInventory(inv);
+   }
+
+   /** 開戦日時の選択肢1枠。選択中は光らせる。 */
+   private void setStartTimeItem(Inventory inv, int slot, WarRulesDraft draft, int hours, String action) {
+      boolean selected = draft.startHours != null && draft.startHours == hours;
+      ItemStack item = this.tagString(
+         this.createItem(
+            Material.CLOCK,
+            "<aqua><bold>開戦: " + hours + "時間後</bold></aqua>",
+            List.of(
+               "<gray>実際の開戦時刻は 19〜23時（JST）の枠に調整されます。</gray>",
+               selected ? "<green>現在: 選択中</green>" : "<yellow>クリックで選択</yellow>"
+            )
+         ),
+         this.warActionKey,
+         action
+      );
+      if (selected) {
+         this.glint(item);
+      }
+
+      inv.setItem(slot, item);
+   }
+
+   /**
+    * 届いている宣戦提案の確認画面（{@link NationGuiHolder.Screen#WAR_PROPOSAL_REVIEW}）。
+    * 防衛側の代表が /n accept か通知から開く。ルール全項目を読める形で並べる。
+    *
+    * <p>提案の中身はアイテムに埋めず、承諾・拒否のクリック時に WarManager 側が
+    * 改めて現在の提案を引く。画面を開いてから提案が失効・差し替えになっても、
+    * 古い表示のまま別の提案を承諾してしまうことはない（失敗して戻るだけ）。
+    */
+   public void openWarProposalReviewMenu(Player player) {
+      Nation n = this.plugin.getNationManager().getNationByLeader(player.getUniqueId());
+      if (n == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>宣戦提案への回答は国家代表のみ可能です。</red>"));
+         return;
+      }
+
+      WarProposal proposal = this.plugin.getWarManager().getPendingProposal(n.getId());
+      if (proposal == null) {
+         player.sendMessage(MiniMessage.miniMessage().deserialize("<red>届いている宣戦提案はありません。</red>"));
+         return;
+      }
+
+      Nation attacker = this.plugin.getNationManager().getNation(proposal.getAttackerNationId());
+      String attackerName = attacker != null ? attacker.getName() : "不明 (ID: " + proposal.getAttackerNationId() + ")";
+      WarRules rules = proposal.getRules();
+      Inventory inv = this.createGui(
+         36,
+         MiniMessage.miniMessage().deserialize("<red><bold>" + this.WAR_PROPOSAL_TITLE + "</bold></red>"),
+         NationGuiHolder.Screen.WAR_PROPOSAL_REVIEW,
+         n.getId()
+      );
+      inv.setItem(
+         4,
+         this.createItem(
+            Material.PAPER,
+            "<white>申請国: <yellow>" + attackerName + "</yellow></white>",
+            List.of(
+               "<gray>以下のルールでの開戦を提案されています。</gray>",
+               "<gray>回答期限: <white>" + String.valueOf(proposal.getExpiresAt()) + "</white></gray>"
+            )
+         )
+      );
+
+      boolean core = rules.victory() == WarRules.VictoryCondition.CORE;
+      inv.setItem(
+         10,
+         this.createItem(
+            core ? Material.BEACON : Material.WHITE_BANNER,
+            "<gold><bold>勝利条件: " + (core ? "コア破壊" : "領土占領") + "</bold></gold>",
+            core
+               ? List.of("<gray>先に相手のコアを破壊した側が勝利します。</gray>")
+               : List.of("<gray>旗による占領で決着します。</gray>", "<red>負けると占領されたチャンクは相手のものになります。</red>")
+         )
+      );
+      inv.setItem(
+         11,
+         this.createItem(
+            rules.protectionOff() ? Material.LIME_DYE : Material.GRAY_DYE,
+            rules.protectionOff() ? "<green><bold>✔ 保護解除</bold></green>" : "<gray>✖ 保護解除</gray>",
+            rules.protectionOff()
+               ? List.of("<gray>戦争中はブロック保護が解除されます。</gray>", "<gray>壊された建築は戦後に自動で復元されます。</gray>")
+               : List.of("<gray>戦争中もブロック保護は残ります。</gray>")
+         )
+      );
+      inv.setItem(
+         12,
+         this.createItem(
+            rules.lootingAllowed() ? Material.LIME_DYE : Material.GRAY_DYE,
+            rules.lootingAllowed() ? "<green><bold>✔ 略奪（コンテナ）</bold></green>" : "<gray>✖ 略奪（コンテナ）</gray>",
+            rules.lootingAllowed()
+               ? List.of("<gray>コンテナ保護も解除されます。</gray>", "<red>持ち出された中身は戦後も戻りません。</red>")
+               : List.of("<gray>チェストなどのコンテナ保護は残ります。</gray>")
+         )
+      );
+      inv.setItem(
+         13,
+         this.createItem(
+            Material.PLAYER_HEAD,
+            "<blue><bold>参戦人数の上限</bold></blue>",
+            List.of("<gray>" + (rules.maxCombatants() == 0 ? "無制限" : "各国 " + rules.maxCombatants() + "人まで") + "</gray>")
+         )
+      );
+      inv.setItem(
+         14,
+         this.createItem(
+            Material.CLOCK,
+            "<aqua><bold>開戦日時</bold></aqua>",
+            rules.scheduledStart() == null
+               ? List.of("<red>即時開戦</red>", "<gray>承諾するとすぐに開戦します。</gray>")
+               : List.of("<gray>" + rules.scheduledStart().replace('T', ' ') + "</gray>", "<gray>実際の時刻は 19〜23時（JST）の枠に調整されます。</gray>")
+         )
+      );
+      inv.setItem(
+         15,
+         this.createItem(
+            rules.practiceMode() ? Material.LIME_DYE : Material.GRAY_DYE,
+            rules.practiceMode() ? "<green><bold>✔ 演習モード</bold></green>" : "<gray>✖ 演習モード</gray>",
+            rules.practiceMode()
+               ? List.of("<gray>費用なし・領土移転なし・すべて復元・戦績に残りません。</gray>")
+               : List.of("<gray>通常の戦争です。</gray>")
+         )
+      );
+      inv.setItem(
+         29,
+         this.createItem(Material.LIME_WOOL, "<green><bold>承諾する</bold></green>", List.of("<gray>このルールで戦争が成立します。</gray>"))
+      );
+      inv.setItem(33, this.createItem(Material.RED_WOOL, "<red><bold>拒否する</bold></red>", List.of("<gray>この提案を断ります。</gray>")));
+      player.openInventory(inv);
    }
 
    public void openTreatySelectionGUI(Player w, Nation l, TreatyManager.TreatySession s) {

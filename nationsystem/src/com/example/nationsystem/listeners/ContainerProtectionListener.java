@@ -2,6 +2,7 @@ package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.managers.RoleManager;
+import com.example.nationsystem.managers.WarRestoreManager;
 import com.example.nationsystem.models.RolePermission;
 import java.util.Objects;
 import net.kyori.adventure.text.Component;
@@ -83,6 +84,10 @@ public class ContainerProtectionListener implements Listener {
       Integer nationId = this.protectingNationOf(block);
       if (nationId == null || this.canAccess(event.getPlayer(), nationId)) {
          return;
+      }
+
+      if (WarRestoreManager.isLootingSuspended(nationId, event.getPlayer())) {
+         return; // 略奪あり（rules.lootingAllowed）の戦争中は、敵側参戦国の国民に開放する。中身は復元しない（確定版 §1-6）
       }
 
       event.setCancelled(true);

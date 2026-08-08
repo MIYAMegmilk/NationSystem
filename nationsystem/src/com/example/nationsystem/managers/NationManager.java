@@ -314,16 +314,25 @@ public class NationManager {
       }
    }
 
-   /** プレイヤーの所属国を書き換える。呼び出し側のトランザクションに相乗りする。ロールは持ち越さない（加入時は無役）。 */
+   /**
+    * プレイヤーの所属国を書き換える。呼び出し側のトランザクションに相乗りする。ロールは持ち越さない（加入時は無役）。
+    * joined_at は帰化猶予（CasusBelliManager）の判定用で、INSERT 側と UPDATE 側の両方に入れる。
+    * 片方だけだと既存行（再加入）の加入日時が更新されず、猶予が一度も効かない。
+    */
    private void setPlayerNation(Connection conn, UUID uuid, int nationId) throws SQLException {
       try (
          PreparedStatement ps = conn.prepareStatement(
-            this.sql("INSERT INTO {player_stats} (uuid, nation_id, contribution, role_id) VALUES (?, ?, 0, -1) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0, role_id = -1")
+            this.sql(
+               "INSERT INTO {player_stats} (uuid, nation_id, contribution, role_id, joined_at) VALUES (?, ?, 0, -1, ?) ON CONFLICT(uuid) DO UPDATE SET nation_id = ?, contribution = 0, role_id = -1, joined_at = ?"
+            )
          );
       ) {
+         String now = LocalDateTime.now().toString();
          ps.setString(1, uuid.toString());
          ps.setInt(2, nationId);
-         ps.setInt(3, nationId);
+         ps.setString(3, now);
+         ps.setInt(4, nationId);
+         ps.setString(5, now);
          ps.executeUpdate();
       }
    }

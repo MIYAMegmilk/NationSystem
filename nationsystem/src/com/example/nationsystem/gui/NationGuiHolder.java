@@ -28,7 +28,13 @@ public class NationGuiHolder implements InventoryHolder {
       ROLE_LIST,
       ROLE_EDIT,
       ROLE_ASSIGN,
-      ROLE_DELETE_CONFIRM
+      ROLE_DELETE_CONFIRM,
+      /** 宣戦布告の対象国を選ぶ画面。選んだ先は WAR_DECLARE_RULES に進む。 */
+      WAR_TARGET_SELECT,
+      /** 宣戦時のルール設定画面。targetNationId は宣戦の相手国。 */
+      WAR_DECLARE_RULES,
+      /** 防衛側代表が提案されたルールを確認して承諾/拒否する画面。targetNationId は自国。 */
+      WAR_PROPOSAL_REVIEW
    }
 
    private Inventory inventory;

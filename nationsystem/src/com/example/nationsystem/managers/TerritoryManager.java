@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.bukkit.Chunk;
@@ -23,6 +24,13 @@ import org.bukkit.Chunk;
 public class TerritoryManager {
    private final NationPlugin plugin;
    private final Map<String, Integer> cache = new HashMap<>();
+   /**
+    * 戦利領土（{@code source='SPOILS'}）のキー集合。{@link #cache} の部分集合。
+    *
+    * <p>戦利領土は領土上限の<b>別枠</b>で、{@link #getChunkCount}（上限判定に使う数）には
+    * 入れない。unclaim すると権利ごと消え、以後そのチャンクは通常の claim 扱いに戻る。
+    */
+   private final Set<String> spoils = new HashSet<>();
 
    public TerritoryManager(NationPlugin plugin) {
       this.plugin = plugin;
@@ -38,10 +46,14 @@ public class TerritoryManager {
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
          Statement stmt = conn.createStatement();
-         ResultSet rs = stmt.executeQuery(this.sql("SELECT world, chunk_x, chunk_z, nation_id FROM {territory}"));
+         ResultSet rs = stmt.executeQuery(this.sql("SELECT world, chunk_x, chunk_z, nation_id, source FROM {territory}"));
       ) {
          while (rs.next()) {
-            this.cache.put(key(rs.getString("world"), rs.getInt("chunk_x"), rs.getInt("chunk_z")), rs.getInt("nation_id"));
+            String key = key(rs.getString("world"), rs.getInt("chunk_x"), rs.getInt("chunk_z"));
+            this.cache.put(key, rs.getInt("nation_id"));
+            if ("SPOILS".equals(rs.getString("source"))) {
+               this.spoils.add(key);
+            }
          }
       } catch (SQLException e) {
          this.plugin.getLogger().severe("領土の読み込みに失敗しました。全チャンクが荒野として扱われます: " + e.getMessage());
@@ -57,6 +69,7 @@ public class TerritoryManager {
     */
    public void reload() {
       this.cache.clear();
+      this.spoils.clear();
       this.load();
    }
 
@@ -93,6 +106,8 @@ public class TerritoryManager {
       }
 
       this.cache.put(key, id);
+      // 荒野からの新規取得は通常領土。unclaim 済みの旧戦利チャンクが残っていても権利は復活しない
+      this.spoils.remove(key);
 
       // territory には主キー以外の列（source / war_id）が増えた。従来の INSERT OR REPLACE は
       // MySQL で REPLACE INTO（= DELETE + INSERT）になり、追加列が既定値へ巻き戻る。
@@ -133,6 +148,8 @@ public class TerritoryManager {
       }
 
       this.cache.remove(key);
+      // 戦利領土は unclaim した時点で権利消滅（確定版 §1-5）。再取得するなら通常の claim になる
+      this.spoils.remove(key);
 
       try (
          Connection conn = this.plugin.getDatabaseManager().getConnection();
@@ -176,7 +193,14 @@ public class TerritoryManager {
 
    /** その国の領土をキャッシュから落とす。DB には触らない。 */
    public void forgetTerritoryOf(int nationId) {
-      this.cache.values().removeIf(value -> value == nationId);
+      this.cache.entrySet().removeIf(entry -> {
+         if (entry.getValue() != null && entry.getValue() == nationId) {
+            this.spoils.remove(entry.getKey());
+            return true;
+         }
+
+         return false;
+      });
    }
 
    public Integer getNationAt(Chunk c) {
@@ -187,8 +211,43 @@ public class TerritoryManager {
       return this.cache.get(key(world, cx, cz));
    }
 
-   /** その国が領有しているチャンク数。 */
+   /**
+    * その国が領有している<b>通常領土（source='CLAIM'）</b>のチャンク数。
+    *
+    * <p>領土上限（{@code levels.<lv>.max-chunks}）と比べる数はこれ。戦利領土（SPOILS）は
+    * 上限の別枠なので入れない（確定版 §1-5）。既存の呼び出し箇所（claim の上限判定・
+    * 「x / 上限」の表示）はすべて上限との比較なので、この定義のままでよい。
+    * 全領土数が欲しいときは {@link #getTotalChunkCount} を使う。
+    */
    public int getChunkCount(int nationId) {
+      int count = 0;
+
+      for (Map.Entry<String, Integer> entry : this.cache.entrySet()) {
+         Integer id = entry.getValue();
+         if (id != null && id == nationId && !this.spoils.contains(entry.getKey())) {
+            count++;
+         }
+      }
+
+      return count;
+   }
+
+   /** その国が持つ戦利領土（source='SPOILS'）のチャンク数。領土上限の別枠。 */
+   public int getSpoilsChunkCount(int nationId) {
+      int count = 0;
+
+      for (String key : this.spoils) {
+         Integer id = this.cache.get(key);
+         if (id != null && id == nationId) {
+            count++;
+         }
+      }
+
+      return count;
+   }
+
+   /** その国が領有している全チャンク数（通常領土＋戦利領土）。 */
+   public int getTotalChunkCount(int nationId) {
       int count = 0;
 
       for (Integer id : this.cache.values()) {
@@ -267,5 +326,120 @@ public class TerritoryManager {
       }
 
       return visited;
+   }
+
+   /**
+    * 終戦時の戦利移転。CAPTURED チャンクを敗戦国から勝者へ {@code source='SPOILS'} で移す。
+    *
+    * <p>終戦フックは全サーバーで発火するが、DB の UPDATE に
+    * {@code AND nation_id = 移転元} の条件を付けてあるので、移転を確定できるのは1台だけ。
+    * 影響行数 0 のサーバーは「別サーバーが先に確定させた」場合に限り、キャッシュだけを
+    * DB へ合わせる（3台の表示ずれ防止）。
+    *
+    * <p>TERRITORY_TRANSFER は revert の根拠になる台帳なので、{@code features.war-logging} に
+    * かかわらず<b>同期で必ず記録する</b>（detail に移転前の nation_id を含める。確定版 §3）。
+    *
+    * <p>ワールドは受け取らず、移転元の国がそのチャンク座標を領有しているワールドを
+    * キャッシュから引く（領土はコアのあるワールドにしか作れないため実質一意。
+    * 万一複数ワールドで同座標を領有していたら曖昧としてスキップし、警告を残す）。
+    *
+    * @param warId        この移転の根拠になる戦争 ID（{@code war_id} 列と台帳に残す）
+    * @param fromNationId 移転元（敗戦国）
+    * @param toNationId   移転先（勝者）
+    * @param chunks       各要素は {@code {chunkX, chunkZ}}
+    * @return 実際に移転できたチャンク数
+    */
+   public int transferAsSpoils(int warId, int fromNationId, int toNationId, List<long[]> chunks) {
+      if (chunks == null || chunks.isEmpty() || fromNationId == toNationId) {
+         return 0;
+      }
+
+      // 移転元の (cx,cz) → ワールド。複数ワールドで同座標を持っていたら曖昧マーカーを入れる
+      Map<String, String> worldByChunk = new HashMap<>();
+
+      for (Map.Entry<String, Integer> entry : this.cache.entrySet()) {
+         Integer id = entry.getValue();
+         if (id == null || id != fromNationId) {
+            continue;
+         }
+
+         String[] parts = entry.getKey().split(",");
+         String coordKey = parts[1] + "," + parts[2];
+         worldByChunk.put(coordKey, worldByChunk.containsKey(coordKey) ? null : parts[0]);
+      }
+
+      int moved = 0;
+
+      for (long[] c : chunks) {
+         int cx = (int)c[0];
+         int cz = (int)c[1];
+         String world = worldByChunk.get(cx + "," + cz);
+         if (world == null) {
+            this.plugin
+               .getLogger()
+               .warning("戦利移転をスキップしました (war=" + warId + " chunk=" + cx + "," + cz + "): 移転元の領有ワールドを特定できません。");
+            continue;
+         }
+
+         String key = key(world, cx, cz);
+         int rows = this.executeTransfer(warId, fromNationId, toNationId, world, cx, cz);
+         if (rows == 1) {
+            this.cache.put(key, toNationId);
+            this.spoils.add(key);
+            moved++;
+            String detail = "{\"world\":\"" + world + "\",\"chunk_x\":" + cx + ",\"chunk_z\":" + cz
+               + ",\"from\":" + fromNationId + ",\"to\":" + toNationId + ",\"source\":\"SPOILS\"}";
+            WarManager warManager = this.plugin.getWarManager();
+            if (warManager != null) {
+               warManager.getEventLog().record(warId, "TERRITORY_TRANSFER", null, detail, true);
+            }
+         } else if (rows == 0 && this.queryOwner(world, cx, cz, toNationId)) {
+            // 別サーバーが先に移転を確定させた。台帳はそちらが書いたので、こちらはキャッシュ合わせだけ
+            this.cache.put(key, toNationId);
+            this.spoils.add(key);
+         }
+      }
+
+      return moved;
+   }
+
+   /** 戦利移転の UPDATE 1件。影響行数を返す（失敗は -1）。 */
+   private int executeTransfer(int warId, int fromNationId, int toNationId, String world, int cx, int cz) {
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(
+            this.sql(
+               "UPDATE {territory} SET nation_id = ?, source = 'SPOILS', war_id = ? WHERE world = ? AND chunk_x = ? AND chunk_z = ? AND nation_id = ?"
+            )
+         );
+      ) {
+         ps.setInt(1, toNationId);
+         ps.setInt(2, warId);
+         ps.setString(3, world);
+         ps.setInt(4, cx);
+         ps.setInt(5, cz);
+         ps.setInt(6, fromNationId);
+         return ps.executeUpdate();
+      } catch (SQLException e) {
+         this.plugin.getLogger().severe("戦利移転に失敗しました (war=" + warId + " " + world + "," + cx + "," + cz + "): " + e.getMessage());
+         return -1;
+      }
+   }
+
+   /** DB 上の現在の領有国が expected か。移転の負け側がキャッシュを合わせてよいかの確認用。 */
+   private boolean queryOwner(String world, int cx, int cz, int expected) {
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql("SELECT nation_id FROM {territory} WHERE world = ? AND chunk_x = ? AND chunk_z = ?"));
+      ) {
+         ps.setString(1, world);
+         ps.setInt(2, cx);
+         ps.setInt(3, cz);
+         ResultSet rs = ps.executeQuery();
+         return rs.next() && rs.getInt("nation_id") == expected;
+      } catch (SQLException e) {
+         this.plugin.getLogger().warning("領有国の確認に失敗しました (" + world + "," + cx + "," + cz + "): " + e.getMessage());
+         return false;
+      }
    }
 }

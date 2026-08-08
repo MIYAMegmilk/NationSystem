@@ -3,10 +3,14 @@ package com.example.nationsystem.listeners;
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.api.EconomyHook;
 import com.example.nationsystem.gui.NationGuiHolder;
+import com.example.nationsystem.managers.GUIManager;
 import com.example.nationsystem.models.Alliance;
 import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.NationRole;
 import com.example.nationsystem.models.RolePermission;
+import com.example.nationsystem.models.WarRules;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
@@ -125,6 +129,35 @@ public class GUIListener implements Listener {
             event.setCancelled(true);
             if (event.getWhoClicked() instanceof Player player) {
                this.handleRoleDeleteConfirmClick(event, player, holder);
+            }
+
+            return;
+         }
+
+         // 戦争関連の3画面も同じ理由でここで捌く。対象選択は旧タイトル連鎖と同名のタイトルだが、
+         // holder の Screen で先に return するので連鎖側の分岐（即 requestWar）にはもう到達しない。
+         if (holder.getScreen() == NationGuiHolder.Screen.WAR_TARGET_SELECT) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleWarTargetSelectClick(event, player);
+            }
+
+            return;
+         }
+
+         if (holder.getScreen() == NationGuiHolder.Screen.WAR_DECLARE_RULES) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleWarDeclareRulesClick(event, player, holder);
+            }
+
+            return;
+         }
+
+         if (holder.getScreen() == NationGuiHolder.Screen.WAR_PROPOSAL_REVIEW) {
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player) {
+               this.handleWarProposalReviewClick(event, player);
             }
 
             return;
@@ -676,6 +709,171 @@ public class GUIListener implements Listener {
       }
 
       this.plugin.getGuiManager().openRoleListMenu(player);
+   }
+
+   /**
+    * 宣戦対象の選択（{@link NationGuiHolder.Screen#WAR_TARGET_SELECT}）のクリック処理。
+    *
+    * <p>国を選んでもまだ何も送られない。次のルール設定画面で確定したときに初めて
+    * 提案（または事由による宣戦）が飛ぶ。
+    */
+   private void handleWarTargetSelectClick(InventoryClickEvent event, Player player) {
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      if (clicked.getType() != Material.RED_BANNER) {
+         return;
+      }
+
+      String name = PlainTextComponentSerializer.plainText().serialize(clicked.getItemMeta().displayName()).trim();
+      this.plugin.getNationManager().getNationByName(name).ifPresent(target -> this.plugin.getGuiManager().openWarDeclareRulesMenu(player, target.getId()));
+   }
+
+   /**
+    * 宣戦ルール設定（{@link NationGuiHolder.Screen#WAR_DECLARE_RULES}）のクリック処理。
+    *
+    * <p>操作は表示名や Material ではなく PDC の war_action で受ける。トグルのたびに
+    * 画面を作り直すので、見た目（LIME_DYE / GRAY_DYE）で分岐すると ON/OFF で分岐先が変わってしまう。
+    * 選べない項目はガラス板（PDC なし）として置かれるため、ここには届かない。
+    */
+   private void handleWarDeclareRulesClick(InventoryClickEvent event, Player player, NationGuiHolder holder) {
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      String action = this.readString(clicked, this.plugin.getGuiManager().warActionKey);
+      if (action == null) {
+         return;
+      }
+
+      int targetNationId = holder.getTargetNationId();
+      GUIManager.WarRulesDraft draft = this.plugin.getGuiManager().getWarRulesDraft(player.getUniqueId());
+      if (draft == null || draft.targetNationId != targetNationId) {
+         // 確定済みの画面を開き直した等で下書きが無い。作り直して見せるだけで、何も送らない
+         this.plugin.getGuiManager().openWarDeclareRulesMenu(player, targetNationId);
+         return;
+      }
+
+      switch (action) {
+         case "victory_core" -> draft.victory = WarRules.VictoryCondition.CORE;
+         case "victory_occupation" -> draft.victory = WarRules.VictoryCondition.OCCUPATION;
+         case "toggle_protection" -> draft.protectionOff = !draft.protectionOff;
+         case "toggle_looting" -> draft.lootingAllowed = !draft.lootingAllowed;
+         case "toggle_practice" -> draft.practiceMode = !draft.practiceMode;
+         case "max_combatants" -> draft.maxCombatants = switch (draft.maxCombatants) {
+            case 0 -> 8;
+            case 8 -> 5;
+            case 5 -> 3;
+            default -> 0;
+         };
+         case "start_6" -> draft.startHours = 6;
+         case "start_12" -> draft.startHours = 12;
+         case "start_24" -> draft.startHours = 24;
+         case "start_48" -> draft.startHours = 48;
+         case "start_now" -> draft.startHours = null;
+         case "cancel" -> {
+            this.plugin.getGuiManager().clearWarRulesDraft(player.getUniqueId());
+            player.closeInventory();
+            return;
+         }
+         case "confirm" -> {
+            this.confirmWarDeclare(player, draft, targetNationId);
+            return;
+         }
+         default -> {
+            return;
+         }
+      }
+
+      // トグル・選択はここに落ちてくる。書き換えた下書きで画面を作り直す
+      this.plugin.getGuiManager().openWarDeclareRulesMenu(player, targetNationId);
+   }
+
+   /**
+    * 宣戦ルールの確定。下書きを {@link WarRules} に固めて、事由の有無で
+    * 一方的宣戦（declareWithCasus）か提案（proposeWar）に分ける。
+    *
+    * <p>資格（代表か・宣戦権限か・戦争中でないか等）の検査はすべて WarManager 側にある。
+    * ここで前置チェックすると判定が二重になるので、返ってきたエラーを表示するだけにする
+    * （国家管理メニューのレベルアップと同じ考え方）。
+    */
+   private void confirmWarDeclare(Player player, GUIManager.WarRulesDraft draft, int targetNationId) {
+      Nation target = this.plugin.getNationManager().getNation(targetNationId);
+      if (target == null) {
+         this.plugin.getGuiManager().clearWarRulesDraft(player.getUniqueId());
+         player.closeInventory();
+         player.sendMessage(Component.text("対象の国家は既に存在しません。", NamedTextColor.RED));
+         return;
+      }
+
+      int myNationId = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
+      if (myNationId == -1) {
+         this.plugin.getGuiManager().clearWarRulesDraft(player.getUniqueId());
+         player.closeInventory();
+         player.sendMessage(Component.text("国家に所属していません。", NamedTextColor.RED));
+         return;
+      }
+
+      // 画面を開いてから事由が消費・付与されていることがある。ボタンの表示（一方的/提案）と
+      // 実際に呼ぶ経路がずれたまま送らないよう、変わっていたら画面を作り直して見せ直す
+      boolean casusNow = this.plugin.getCasusBelliManager().hasUsable(myNationId, targetNationId);
+      if (casusNow != draft.casus) {
+         player.sendMessage(Component.text("事由の状態が変わりました。内容を確認してからもう一度確定してください。", NamedTextColor.YELLOW));
+         this.plugin.getGuiManager().openWarDeclareRulesMenu(player, targetNationId);
+         return;
+      }
+
+      // 19〜23時JST への丸めは WarManager の責務。ここは「今から何時間後か」を ISO-8601 で渡すだけ
+      String scheduledStart = draft.startHours == null ? null : LocalDateTime.now().plusHours(draft.startHours).withSecond(0).withNano(0).toString();
+      // 賠償上限（敗戦国庫30%換算）は開戦処理側で確定する。GUI では扱わないので 0 を渡す
+      WarRules rules = new WarRules(
+         draft.victory, draft.protectionOff, !casusNow && draft.lootingAllowed, draft.maxCombatants, scheduledStart, 0L, draft.practiceMode
+      );
+      List<String> errors = casusNow
+         ? this.plugin.getWarManager().declareWithCasus(player, target.getName(), rules)
+         : this.plugin.getWarManager().proposeWar(player, target.getName(), rules);
+      if (errors.isEmpty()) {
+         // 成立・提案送信の告知は WarManager 側が行う。下書きはもう使わない
+         this.plugin.getGuiManager().clearWarRulesDraft(player.getUniqueId());
+         player.closeInventory();
+      } else {
+         // 下書きは残す。直せる項目（開戦日時など）ならそのまま設定し直せる
+         player.closeInventory();
+
+         for (String error : errors) {
+            player.sendMessage(Component.text(error, NamedTextColor.RED));
+         }
+      }
+   }
+
+   /**
+    * 宣戦提案の確認（{@link NationGuiHolder.Screen#WAR_PROPOSAL_REVIEW}）のクリック処理。
+    *
+    * <p>提案の中身はアイテムに埋めていない。承諾・拒否とも WarManager が
+    * 「その時点で届いている提案」を引き直して処理するので、画面を開いたあとに
+    * 提案が失効・差し替えになっていても、古い表示のまま別の提案に回答することはない。
+    */
+   private void handleWarProposalReviewClick(InventoryClickEvent event, Player player) {
+      ItemStack clicked = event.getCurrentItem();
+      if (clicked == null || clicked.getType() == Material.AIR || !this.isTopSlot(event)) {
+         return;
+      }
+
+      int slot = event.getRawSlot();
+      if (slot == 29 && clicked.getType() == Material.LIME_WOOL) {
+         player.closeInventory();
+         if (!this.plugin.getWarManager().acceptProposal(player)) {
+            player.sendMessage(Component.text("承諾できませんでした。提案が失効したか、既に処理された可能性があります。", NamedTextColor.RED));
+         }
+      } else if (slot == 33 && clicked.getType() == Material.RED_WOOL) {
+         player.closeInventory();
+         if (!this.plugin.getWarManager().refuseProposal(player)) {
+            player.sendMessage(Component.text("拒否できませんでした。提案が失効したか、既に処理された可能性があります。", NamedTextColor.RED));
+         }
+      }
    }
 
    /**

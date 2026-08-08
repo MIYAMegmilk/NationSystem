@@ -54,6 +54,44 @@ public class ConfigManager {
    public boolean visitorNexusEnabled;
    /** true にすると国家ロール（役職と権限）機能を有効にする。false なら従来の「代表のみ」判定。キー {@code features.nation-roles}。 */
    public boolean nationRolesEnabled;
+   // ---- 戦争システム再設計（1.5）の機能フラグ。war-logging 以外は既定 false（全OFFで現行 1.4 と同一挙動） ----
+   /** true なら戦争の全遷移を {@code {war_events}} に記録する。キー {@code features.war-logging}。 */
+   public boolean warLoggingEnabled;
+   /** true なら開戦事由（casus belli）による一方的宣戦を有効にする。キー {@code features.war-justification}。 */
+   public boolean warJustificationEnabled;
+   /** true なら宣戦時のルール GUI と新しい宣戦フロー（提案・予約開戦）を有効にする。false なら旧フローのまま。キー {@code features.war-rules-gui}。 */
+   public boolean warRulesGuiEnabled;
+   /** true なら領土占領（旗）による勝利条件を有効にする。キー {@code features.war-occupation}。 */
+   public boolean warOccupationEnabled;
+   /** true なら戦争中の保護解除（ルールで選択した場合）を有効にする。キー {@code features.war-protection-break}。 */
+   public boolean warProtectionBreakEnabled;
+   /** true なら終戦後に CoreProtect で建築を自動復元する。キー {@code features.war-auto-rollback}。 */
+   public boolean warAutoRollbackEnabled;
+   /** true なら戦争中の PvP 連動（Main の安全地帯解除など）を有効にする。キー {@code features.war-pvp-override}。 */
+   public boolean warPvpOverrideEnabled;
+   // ---- 戦争の数値（全部 config。演習で調整する前提の初期値） ----
+   /** 戦闘の上限時間（分）。時間切れは防衛側勝利。キー {@code war.combat-minutes}。 */
+   public int warCombatMinutes;
+   /** コアが破壊されるまでのヒット数。キー {@code war.core-max-hits}。 */
+   public int warCoreMaxHits;
+   /** コアが無被弾でこの秒数経つと毎秒1ヒットずつ回復する。キー {@code war.core-regen-idle-seconds}。 */
+   public int warCoreRegenIdleSeconds;
+   /** 同一プレイヤーのコアヒットを数える最短間隔（ミリ秒）。キー {@code war.core-hit-throttle-millis}。 */
+   public int warCoreHitThrottleMillis;
+   /** 宣戦提案の有効時間（時間）。過ぎたら費用を返金して流す。キー {@code war.proposal-expire-hours}。 */
+   public int warProposalExpireHours;
+   /** 敗戦国に付く免疫（宣戦されない）日数。キー {@code war.defeat-immune-days}。 */
+   public int warDefeatImmuneDays;
+   /** 同じ組み合わせで再戦できるまでの日数。キー {@code war.rematch-cooldown-days}。 */
+   public int warRematchCooldownDays;
+   /** 予約開戦の最短リード時間（時間）。キー {@code war.schedule-min-hours}。 */
+   public int warScheduleMinHours;
+   /** 予約開戦の最長リード時間（時間）。キー {@code war.schedule-max-hours}。 */
+   public int warScheduleMaxHours;
+   /** 開戦時刻に指定できる時間帯の開始時（JST の時）。キー {@code war.schedule-window-start-hour}。 */
+   public int warScheduleWindowStartHour;
+   /** 開戦時刻に指定できる時間帯の終了時（この時ちょうどまで可）。キー {@code war.schedule-window-end-hour}。 */
+   public int warScheduleWindowEndHour;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
    /** レベル -> 領有できるチャンク数の上限。config の {@code levels.<lv>.max-chunks}。 */
@@ -82,6 +120,14 @@ public class ConfigManager {
       keys.put("features.nexus-levelup", Boolean.class);
       keys.put("features.visitor-nexus", Boolean.class);
       keys.put("features.nation-roles", Boolean.class);
+      // 戦争システム再設計（1.5）。admin-overrides.yml はサーバーごとなので、変更は3台で実行して突き合わせる
+      keys.put("features.war-logging", Boolean.class);
+      keys.put("features.war-justification", Boolean.class);
+      keys.put("features.war-rules-gui", Boolean.class);
+      keys.put("features.war-occupation", Boolean.class);
+      keys.put("features.war-protection-break", Boolean.class);
+      keys.put("features.war-auto-rollback", Boolean.class);
+      keys.put("features.war-pvp-override", Boolean.class);
       keys.put("nation.min-distance-chunks", Integer.class);
       keys.put("nation.setup-cost", Double.class);
       keys.put("nation.nexus-move-cost", Double.class);
@@ -169,6 +215,24 @@ public class ConfigManager {
       this.nexusLevelupEnabled = config.getBoolean("features.nexus-levelup", false);
       this.visitorNexusEnabled = config.getBoolean("features.visitor-nexus", false);
       this.nationRolesEnabled = config.getBoolean("features.nation-roles", false);
+      this.warLoggingEnabled = config.getBoolean("features.war-logging", true);
+      this.warJustificationEnabled = config.getBoolean("features.war-justification", false);
+      this.warRulesGuiEnabled = config.getBoolean("features.war-rules-gui", false);
+      this.warOccupationEnabled = config.getBoolean("features.war-occupation", false);
+      this.warProtectionBreakEnabled = config.getBoolean("features.war-protection-break", false);
+      this.warAutoRollbackEnabled = config.getBoolean("features.war-auto-rollback", false);
+      this.warPvpOverrideEnabled = config.getBoolean("features.war-pvp-override", false);
+      this.warCombatMinutes = Math.max(1, config.getInt("war.combat-minutes", 30));
+      this.warCoreMaxHits = Math.max(1, config.getInt("war.core-max-hits", 150));
+      this.warCoreRegenIdleSeconds = Math.max(1, config.getInt("war.core-regen-idle-seconds", 15));
+      this.warCoreHitThrottleMillis = Math.max(0, config.getInt("war.core-hit-throttle-millis", 500));
+      this.warProposalExpireHours = Math.max(1, config.getInt("war.proposal-expire-hours", 24));
+      this.warDefeatImmuneDays = Math.max(0, config.getInt("war.defeat-immune-days", 7));
+      this.warRematchCooldownDays = Math.max(0, config.getInt("war.rematch-cooldown-days", 14));
+      this.warScheduleMinHours = Math.max(0, config.getInt("war.schedule-min-hours", 6));
+      this.warScheduleMaxHours = Math.max(1, config.getInt("war.schedule-max-hours", 48));
+      this.warScheduleWindowStartHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-start-hour", 19)));
+      this.warScheduleWindowEndHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-end-hour", 23)));
    }
 
    /**

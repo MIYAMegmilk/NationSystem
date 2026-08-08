@@ -1,6 +1,7 @@
 package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.managers.WarRestoreManager;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -79,6 +80,10 @@ public class ProtectionListener implements Listener {
       Block b = event.getBlock();
       Integer nid = this.plugin.getTerritoryManager().getNationAt(b.getChunk());
       if (nid != null && !this.plugin.getNationManager().isPlayerInNation(event.getPlayer(), nid)) {
+         if (WarRestoreManager.isBreakSuspended(nid, event.getPlayer())) {
+            return; // 戦時の保護解除（rules.protectionOff）。壊した分は終戦後に CoreProtect で復元される
+         }
+
          event.setCancelled(true);
          event.getPlayer().sendMessage(Component.text("他国の領土です。", NamedTextColor.RED));
       }
@@ -89,6 +94,10 @@ public class ProtectionListener implements Listener {
       Block b = event.getBlock();
       Integer nid = this.plugin.getTerritoryManager().getNationAt(b.getChunk());
       if (nid != null && !this.plugin.getNationManager().isPlayerInNation(event.getPlayer(), nid)) {
+         if (WarRestoreManager.isBreakSuspended(nid, event.getPlayer())) {
+            return; // 戦時の保護解除（rules.protectionOff）。置いた分は終戦後に CoreProtect で撤去される
+         }
+
          event.setCancelled(true);
          event.getPlayer().sendMessage(Component.text("他国の領土です。", NamedTextColor.RED));
       }
@@ -232,6 +241,10 @@ public class ProtectionListener implements Listener {
          Block b = iterator.next();
          Integer blockNationId = this.plugin.getTerritoryManager().getNationAt(b.getChunk());
          if (blockNationId != null && blockNationId != ownerNationId) {
+            if (WarRestoreManager.isExplosionSuspended(blockNationId, event.getEntity())) {
+               continue; // 戦時の保護解除（rules.protectionOff）。敵側参戦国の国民が着火したTNTだけ通す
+            }
+
             iterator.remove();
          }
       }

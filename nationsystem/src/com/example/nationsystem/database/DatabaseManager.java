@@ -240,6 +240,11 @@ public class DatabaseManager {
          "CREATE TABLE IF NOT EXISTS {war_flags} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL, world TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_z INTEGER NOT NULL, placed_by TEXT, hits INTEGER DEFAULT 0, progress_seconds INTEGER DEFAULT 0, status TEXT DEFAULT 'RAISING', raising_lock INTEGER, placed_at TEXT, ended_at TEXT, UNIQUE(war_id, world, chunk_x, chunk_z, raising_lock))",
          // 全遷移の監査・巻き戻し用。server はどの台（main / sigen / hub）で起きたか
          "CREATE TABLE IF NOT EXISTS {war_events} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER, server TEXT, event_type TEXT, actor_uuid TEXT, detail TEXT, created_at TEXT)",
+         // 終戦後の CoreProtect 復元の予約。開戦（ACTIVE 遷移）時に当事国の領土範囲（外接矩形）と
+         // 巻き戻し対象プレイヤー名を書き、終戦フックでワールドを持つサーバーが実行して DONE にする。
+         // enemy_names はプレイヤー名のカンマ区切り（CoreProtect の restrictUsers は名前指定。改名で切れるのは既知の制限）。
+         // UNIQUE(war_id, nation_id, world) で、3台が同時に予約しても1行しか入らない
+         "CREATE TABLE IF NOT EXISTS {war_rollback_queue} (id INTEGER PRIMARY KEY AUTOINCREMENT, war_id INTEGER NOT NULL, nation_id INTEGER NOT NULL, world TEXT NOT NULL, min_chunk_x INTEGER, min_chunk_z INTEGER, max_chunk_x INTEGER, max_chunk_z INTEGER, chunk_count INTEGER DEFAULT 0, enemy_names TEXT, actor_nations TEXT, started_at TEXT, state TEXT DEFAULT 'PENDING', created_at TEXT, UNIQUE(war_id, nation_id, world))",
       };
    }
 
@@ -365,6 +370,16 @@ public class DatabaseManager {
             + "war_id INT, server VARCHAR(16), event_type VARCHAR(32),"
             + "actor_uuid VARCHAR(36), detail TEXT, created_at VARCHAR(32),"
             + "PRIMARY KEY (id), KEY idx_war_events_war (war_id, id)"
+            + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+         "CREATE TABLE IF NOT EXISTS {war_rollback_queue} ("
+            + "id INT NOT NULL AUTO_INCREMENT,"
+            + "war_id INT NOT NULL, nation_id INT NOT NULL, world VARCHAR(64) NOT NULL,"
+            + "min_chunk_x INT, min_chunk_z INT, max_chunk_x INT, max_chunk_z INT, chunk_count INT DEFAULT 0,"
+            + "enemy_names TEXT, actor_nations TEXT, started_at VARCHAR(32),"
+            + "state VARCHAR(16) DEFAULT 'PENDING', created_at VARCHAR(32),"
+            + "PRIMARY KEY (id),"
+            + "UNIQUE KEY uk_wrq_war_nation_world (war_id, nation_id, world),"
+            + "KEY idx_wrq_state (state)"
             + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
       };
    }

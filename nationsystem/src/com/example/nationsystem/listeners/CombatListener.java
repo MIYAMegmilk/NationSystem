@@ -2,11 +2,15 @@ package com.example.nationsystem.listeners;
 
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.api.EconomyHook;
+import com.example.nationsystem.managers.CasusBelliManager;
+import com.example.nationsystem.models.CasusBelli;
+import com.example.nationsystem.models.Nation;
 import java.util.ArrayList;
 import java.util.List;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
@@ -26,11 +30,14 @@ public class CombatListener implements Listener {
    private final NationPlugin plugin;
    private final NamespacedKey bountyKey;
    private final NamespacedKey uuidKey;
+   // 状態は全部 DB 側なので、ここで作っても NationPlugin に将来ぶら下がる共有インスタンスと食い違わない。
+   private final CasusBelliManager casusBelliManager;
 
    public CombatListener(NationPlugin plugin) {
       this.plugin = plugin;
       this.bountyKey = new NamespacedKey(plugin, "bounty_amount");
       this.uuidKey = new NamespacedKey(plugin, "criminal_uuid");
+      this.casusBelliManager = new CasusBelliManager(plugin);
    }
 
    @EventHandler
@@ -65,6 +72,52 @@ public class CombatListener implements Listener {
          }
 
          this.plugin.getCrimeManager().resetCriminalStatus(victim.getUniqueId());
+      }
+
+      // ここから下は開戦事由（casus belli）の付与。上の首ドロップ処理には手を入れない。
+      // 間接キル（溶岩・落下など getKiller() が null になるもの）を拾わないのは既知の制限（再設計 §5-10）。
+      this.grantCasusBelliOnPk(victim, killer);
+   }
+
+   /**
+    * 他国民による自国民 PK なら、被害国に加害国への開戦事由を付与する（再設計 §1-3, §4 事由）。
+    *
+    * <p>デデュープ・在庫上限・帰化猶予・機能フラグの判定は {@link CasusBelliManager#grantFromPk} が
+    * 持つ。ここでは「別プレイヤーによるキルで、両者が別の国に所属している」ことだけを見る。
+    */
+   private void grantCasusBelliOnPk(Player victim, Player killer) {
+      if (killer == null || killer.getUniqueId().equals(victim.getUniqueId())) {
+         return;
+      }
+
+      int killerNationId = this.plugin.getNationManager().getPlayerNationId(killer.getUniqueId());
+      int victimNationId = this.plugin.getNationManager().getPlayerNationId(victim.getUniqueId());
+      if (killerNationId == -1 || victimNationId == -1 || killerNationId == victimNationId) {
+         return;
+      }
+
+      int casusId = this.casusBelliManager.grantFromPk(killer.getUniqueId(), victim.getUniqueId(), killerNationId, victimNationId);
+      if (casusId <= 0) {
+         return;
+      }
+
+      CasusBelli casus = this.casusBelliManager.findById(casusId);
+      String expires = casus != null ? casus.expiresAtDisplay() : "不明";
+      Nation killerNation = this.plugin.getNationManager().getNation(killerNationId);
+      String killerNationName = killerNation != null ? killerNation.getName() : "ID:" + killerNationId;
+      Component msg = Component.text("[開戦事由] ", NamedTextColor.GOLD)
+         .append(
+            Component.text(
+               "国民 " + victim.getName() + " が 国家「" + killerNationName + "」の " + killer.getName() + " に殺害されました。",
+               NamedTextColor.WHITE
+            )
+         )
+         .append(Component.text("「" + killerNationName + "」への開戦事由を獲得（期限 " + expires + "）", NamedTextColor.YELLOW));
+
+      for (Player member : Bukkit.getOnlinePlayers()) {
+         if (this.plugin.getNationManager().isPlayerInNation(member, victimNationId)) {
+            member.sendMessage(msg);
+         }
       }
    }
 

@@ -83,74 +83,71 @@ war:
   # 実装するかどうかは未決なので、値を変えても現状は何も変わらない。
   allowed-actions: [BLOCK_BREAK, BLOCK_PLACE, TNT, FLINT_AND_STEEL, BUCKET]
 
-  # ---- 以下は戦争システム再設計（1.5）の値。phase 0 時点ではまだコードから読まれない。
-  #      数値は実測ゼロの初期値で、演習（エキシビション）で調整する前提 ----
+  # ---- 以下は戦争システム再設計（1.5）の値。数値は実測ゼロの初期値で、
+  #      演習（エキシビション）で調整する前提。キーを省略してもコード側の既定値
+  #      （ここに書いた値と同じ）で動く ----
 
   # 戦闘時間の上限（分）。時間切れは防衛側の勝利
-  combat-max-minutes: 30
+  combat-minutes: 30
   # コアが破壊されるまでのヒット数
   core-max-hits: 150
   # 同一プレイヤーの連打をヒットと数える最短間隔（ミリ秒）
-  core-hit-interval-millis: 500
+  core-hit-throttle-millis: 500
   # コアが無被弾のとき、ヒット数が回復し始めるまでの秒数
   core-regen-idle-seconds: 15
-
-  # 占領（勝利条件 OCCUPATION）
-  occupation:
-    # 占領ライン = clamp(ceil(防衛側の領土数 × line-ratio), line-min, line-max)
-    line-ratio: 0.5
-    line-min: 3
-    line-max: 8
-    # 防衛側の領土がこれ未満（= 4チャンク以下）の相手には占領を選べない
-    min-territory: 5
-
-  # 旗（1チャンク1本。コアチャンクは占領対象外）
-  flag:
-    # 立て切るまでの秒数。攻撃側がそのチャンクに在圏している間だけ進む
-    complete-seconds: 300
-    # 攻撃側が同時に立てられる旗の本数
-    max-active-per-attacker: 2
-    # 防衛側だけが在圏しているとき、進行が逆戻りする速度の倍率
-    defender-revert-multiplier: 2
-    # 旗を破壊するのに必要なヒット数
-    break-hits: 20
-    # 破壊されたチャンクへ再設置できるまでの秒数
-    replace-cooldown-seconds: 60
-    # 設置できる高さは地表高 ±この値（周囲 3x3x3 に遮蔽物があると設置不可）
-    surface-y-range: 10
-
-  # 開戦予約（宣戦時に開戦日時を指定する。即時開戦は双方の代表が同意した場合のみ）
-  schedule:
-    # 宣戦から開戦までの幅（時間）
-    min-hours: 6
-    max-hours: 48
-    # 開戦時刻に指定できる時間帯（JST・時）
-    window-start-hour: 19
-    window-end-hour: 23
-
-  # 事由（casus belli）による一方的戦争の人数上限 = max(この値, 防衛側の開戦時オンライン数)
-  justified-min-combatants: 5
+  # 宣戦提案（承諾制）の有効時間（時間）。過ぎたら費用を返金して流す
+  proposal-expire-hours: 24
   # 敗戦国が再び宣戦される・宣戦するまでの免疫（日）
-  defeat-immunity-days: 7
+  defeat-immune-days: 7
   # 同一カード（同じ2国の組み合わせ）で再戦できるまでの日数
   rematch-cooldown-days: 14
-  # 賠償金の上限 = 敗戦国庫 × この値
-  reparation-cap-ratio: 0.3
+
+  # 開戦予約（宣戦時に開戦日時を指定する。即時開戦は双方の代表が同意した場合のみ）
+  # 宣戦から開戦までの幅（時間）と、開戦時刻に指定できる時間帯（JST・時）
+  schedule-min-hours: 6
+  schedule-max-hours: 48
+  schedule-window-start-hour: 19
+  schedule-window-end-hour: 23
 
   # 事由（casus belli）の獲得ルール
-  casus-belli:
+  casus:
     # 獲得した事由の有効期限（日）
     expire-days: 30
     # 同じ（加害者, 被害者）の組み合わせから再び事由が生まれるまでの時間
     dedupe-hours: 24
-    # 同じ国ペアで貯められる事由の上限
-    stock-max: 3
+    # 同じ国ペアで貯められる未消費事由の上限
+    stock-limit: 3
     # 移籍直後のプレイヤーの PK を事由にしない猶予（時間）
     naturalization-grace-hours: 72
 
-  # PvP: XZ がこの値以内は安全地帯。外は常時 PvP オン。
-  # Main は戦争中だけ内側も解除される（Sigen は戦争でも内側は解除しない）
-  pvp-safe-radius: 2000
+  # 旗（占領。1チャンク1本。コアチャンクは占領対象外）
+  flag:
+    # 立て切るまでの秒数。攻撃側がそのチャンクに在圏している間だけ進む
+    capture-seconds: 300
+    # 在圏とみなす旗からの半径（ブロック）
+    presence-radius: 20
+    # 攻撃側が同時に立てられる旗の本数
+    max-active: 2
+    # 破壊されたチャンクへ再設置できるまでの秒数
+    replace-cooldown-seconds: 60
+    # 設置できる高さは地表高 ±この値
+    surface-range: 10
+    # 攻側不在かつ防側在圏のとき、進行が毎秒戻る量（進行は毎秒 +1 固定）
+    decay-per-second: 2
+
+  # 占領（勝利条件 OCCUPATION）
+  # 占領勝利ライン = clamp(ceil(防衛側の領土数 × required-ratio), required-min, required-max)
+  occupation:
+    required-ratio: 0.5
+    required-min: 3
+    required-max: 8
+
+  # 参戦タグ（戦域に入ってから5分間）中に拒否するサーバー転送コマンド。
+  # /velocity:server のような名前空間付きも、コロン以降のコマンド名で突き合わせて拾う
+  transfer-block-commands: ['/hub', '/main', '/sigen', '/server', '/xserver']
+
+  # PvP の安全地帯は XZ ±2000 固定（コード内の定数。確定版 §1-7）。
+  # Main は戦争中だけ内側も解除される（features.war-pvp-override が true のときのみ）
 
 # 独立戦争設定
 independence:

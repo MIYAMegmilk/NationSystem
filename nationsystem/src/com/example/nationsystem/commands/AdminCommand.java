@@ -1,15 +1,24 @@
 package com.example.nationsystem.commands;
 
 import com.example.nationsystem.NationPlugin;
+import com.example.nationsystem.managers.CasusBelliManager;
+import com.example.nationsystem.models.CasusBelli;
 import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.NationRole;
 import com.example.nationsystem.models.RolePermission;
+import com.example.nationsystem.models.War;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -50,6 +59,8 @@ public class AdminCommand {
       NODE_BY_SUB.put("member", "member");
       NODE_BY_SUB.put("config", "config");
       NODE_BY_SUB.put("role", "role");
+      NODE_BY_SUB.put("casus", "casus");
+      NODE_BY_SUB.put("war", "war");
       NODE_BY_SUB.put("disband", "disband");
       USAGE_BY_SUB.put("reload", "/n admin reload - config・連合を読み直す（フラグに関係なく常に使える）");
       USAGE_BY_SUB.put("resync", "/n admin resync - 国家・領土・連合のキャッシュを DB から読み直す");
@@ -63,13 +74,28 @@ public class AdminCommand {
       USAGE_BY_SUB.put("member", "/n admin member remove <プレイヤー> - 所属からの強制除名");
       USAGE_BY_SUB.put("config", "/n admin config list|get|set <key> [値] - この鯖だけの設定上書き");
       USAGE_BY_SUB.put("role", "/n admin role <国名> list|sweep - ロールの一覧表示・孤児ロールの掃除");
+      USAGE_BY_SUB.put("casus", "/n admin casus grant <国名> against <国名> <理由>|confirm|list [国名]|revoke <ID> - 開戦事由の付与・剥奪");
+      USAGE_BY_SUB.put(
+         "war",
+         "/n admin war freeze <on|off> <理由>|forceend <国名> <rollback|keep>|rollback <warId>|revert-territory <warId>|flags - 戦争の緊急停止・強制終了・巻き戻し"
+      );
       USAGE_BY_SUB.put("disband", "/n admin disband <国名> - 強制解散（confirm 付きで実行）");
    }
 
+   /** casus grant の確認待ちの有効時間（ミリ秒）。過ぎたら confirm しても付与しない。 */
+   private static final long CASUS_CONFIRM_WINDOW_MILLIS = 30_000L;
+
    private final NationPlugin plugin;
+   private final CasusBelliManager casusBelliManager;
+   /**
+    * casus grant の確認待ち。キーは実行者名（コンソールは "CONSOLE"）。
+    * メモリ保持なので鯖をまたいだ confirm はできないが、grant と confirm を同じ鯖で打つだけなので困らない。
+    */
+   private final Map<String, AdminCommand.PendingCasusGrant> pendingCasusGrants = new HashMap<>();
 
    public AdminCommand(NationPlugin plugin) {
       this.plugin = plugin;
+      this.casusBelliManager = new CasusBelliManager(plugin);
    }
 
    /**
@@ -117,6 +143,8 @@ public class AdminCommand {
          case "member" -> this.handleMember(sender, args);
          case "config" -> this.handleConfig(sender, args);
          case "role" -> this.handleRole(sender, args);
+         case "casus" -> this.handleCasus(sender, args);
+         case "war" -> this.handleWar(sender, args);
          case "disband" -> this.handleDisband(sender, args);
          default -> this.sendHelp(sender);
       }
@@ -556,6 +584,170 @@ public class AdminCommand {
       }
    }
 
+   /**
+    * {@code /n admin casus ...} — 開戦事由の手動付与・一覧・剥奪（再設計 §5 OP 誤用対策）。
+    *
+    * <p>grant は「どちらの国が宣戦できるようになるのか」の取り違えが最も危ないので、
+    * {@code against} を必須にして向きを明示させ、さらに30秒以内の confirm を挟む
+    * （disband の国名2回入力と同じ思想の二段確認）。
+    */
+   private void handleCasus(CommandSender sender, String[] args) {
+      String op = args.length >= 3 ? args[2].toLowerCase() : "";
+      switch (op) {
+         case "grant" -> this.handleCasusGrant(sender, args);
+         case "confirm" -> this.handleCasusConfirm(sender);
+         case "list" -> this.handleCasusList(sender, args);
+         case "revoke" -> this.handleCasusRevoke(sender, args);
+         default -> this.sendUsage(sender, "casus");
+      }
+   }
+
+   private void handleCasusGrant(CommandSender sender, String[] args) {
+      // /n admin casus grant <獲得国> against <対象国> <理由...> → 理由まで入れて最短7要素
+      if (args.length < 7 || !args[4].equalsIgnoreCase("against")) {
+         this.sendUsage(sender, "casus");
+         sender.sendMessage(Component.text("against は省略できません（どちらへ宣戦できるようになるのかを明示するため）。", NamedTextColor.RED));
+         return;
+      }
+
+      Nation holder = this.resolveNation(sender, args[3]);
+      if (holder == null) {
+         return;
+      }
+
+      Nation target = this.resolveNation(sender, args[5]);
+      if (target == null) {
+         return;
+      }
+
+      if (holder.getId() == target.getId()) {
+         sender.sendMessage(Component.text("獲得する国と対象国が同じです。", NamedTextColor.RED));
+         return;
+      }
+
+      String reason = String.join(" ", Arrays.asList(args).subList(6, args.length));
+      this.pendingCasusGrants.put(
+         sender.getName(),
+         new AdminCommand.PendingCasusGrant(holder.getId(), holder.getName(), target.getId(), target.getName(), reason, System.currentTimeMillis())
+      );
+      sender.sendMessage(Component.text("=== 開戦事由の付与の確認 ===", NamedTextColor.GOLD));
+      sender.sendMessage(
+         Component.text(" 「" + holder.getName() + "」が「" + target.getName() + "」へ宣戦できるようになります。", NamedTextColor.YELLOW)
+      );
+      sender.sendMessage(Component.text(" 理由: " + reason, NamedTextColor.WHITE));
+      sender.sendMessage(Component.text(" 事由による宣戦は相手が拒否できません。向きをよく確認してください。", NamedTextColor.RED));
+      sender.sendMessage(Component.text(" 実行するには30秒以内に: /n admin casus confirm", NamedTextColor.GRAY));
+   }
+
+   private void handleCasusConfirm(CommandSender sender) {
+      AdminCommand.PendingCasusGrant pending = this.pendingCasusGrants.remove(sender.getName());
+      if (pending == null || System.currentTimeMillis() - pending.createdAtMillis() > CASUS_CONFIRM_WINDOW_MILLIS) {
+         sender.sendMessage(
+            Component.text("確認待ちの付与がありません（30秒を過ぎた場合はもう一度 grant からやり直してください）。", NamedTextColor.RED)
+         );
+         return;
+      }
+
+      int casusId = this.casusBelliManager.grantByAdmin(sender, pending.holderNationId(), pending.targetNationId(), pending.reason());
+      if (casusId <= 0) {
+         sender.sendMessage(Component.text("開戦事由の付与に失敗しました。コンソールのログを確認してください。", NamedTextColor.RED));
+         return;
+      }
+
+      CasusBelli casus = this.casusBelliManager.findById(casusId);
+      String expires = casus != null ? casus.expiresAtDisplay() : "不明";
+      sender.sendMessage(
+         Component.text(
+            "開戦事由 #" + casusId + " を付与しました:「" + pending.holderName() + "」→「" + pending.targetName() + "」（期限 " + expires + "）",
+            NamedTextColor.GREEN
+         )
+      );
+      this.plugin.getAdminAudit()
+         .record(
+            sender,
+            "CASUS_GRANT",
+            pending.holderNationId(),
+            pending.holderName(),
+            "id=" + casusId + " target=" + pending.targetNationId() + "(" + pending.targetName() + ") reason=" + pending.reason()
+         );
+   }
+
+   private void handleCasusList(CommandSender sender, String[] args) {
+      List<CasusBelli> list;
+      String scope;
+      if (args.length >= 4) {
+         Nation n = this.resolveNation(sender, args[3]);
+         if (n == null) {
+            return;
+         }
+
+         list = this.casusBelliManager.listUsable(n.getId());
+         scope = "国家「" + n.getName() + "」";
+      } else {
+         list = this.casusBelliManager.listAllUsable();
+         scope = "全国家";
+      }
+
+      if (list.isEmpty()) {
+         sender.sendMessage(Component.text(scope + " に使用可能な開戦事由はありません。", NamedTextColor.GRAY));
+         return;
+      }
+
+      sender.sendMessage(Component.text("=== " + scope + " の開戦事由（未消費・期限内 " + list.size() + "件） ===", NamedTextColor.GOLD));
+
+      for (CasusBelli casus : list) {
+         sender.sendMessage(
+            Component.text(
+               " #" + casus.getId() + " " + this.nationLabel(casus.getHolderNationId()) + " → " + this.nationLabel(casus.getTargetNationId())
+                  + " [" + casus.getType() + "] 期限 " + casus.expiresAtDisplay(),
+               NamedTextColor.GRAY
+            )
+         );
+      }
+   }
+
+   private void handleCasusRevoke(CommandSender sender, String[] args) {
+      if (args.length < 4) {
+         this.sendUsage(sender, "casus");
+         return;
+      }
+
+      int casusId;
+      try {
+         casusId = Integer.parseInt(args[3]);
+      } catch (NumberFormatException e) {
+         sender.sendMessage(Component.text("事由 ID は整数で指定してください: " + args[3], NamedTextColor.RED));
+         return;
+      }
+
+      // 監査に「何を剥奪したか」を残すため、消す前に読む。
+      CasusBelli casus = this.casusBelliManager.findById(casusId);
+      if (!this.casusBelliManager.revoke(sender, casusId)) {
+         sender.sendMessage(
+            Component.text("剥奪できませんでした。未消費・期限内の事由だけが対象です（/n admin casus list で確認）。", NamedTextColor.RED)
+         );
+         return;
+      }
+
+      String holderLabel = casus != null ? this.nationLabel(casus.getHolderNationId()) : "不明";
+      String targetLabel = casus != null ? this.nationLabel(casus.getTargetNationId()) : "不明";
+      sender.sendMessage(Component.text("開戦事由 #" + casusId + "（" + holderLabel + " → " + targetLabel + "）を剥奪しました。", NamedTextColor.GREEN));
+      this.plugin.getAdminAudit()
+         .record(
+            sender,
+            "CASUS_REVOKE",
+            casus != null ? casus.getHolderNationId() : 0,
+            casus != null ? this.nationLabel(casus.getHolderNationId()) : null,
+            "id=" + casusId + " target=" + targetLabel + " type=" + (casus != null ? casus.getType() : "?")
+         );
+   }
+
+   /** 国 ID を表示用の名前にする。この鯖のキャッシュに無い国は ID のまま出す。 */
+   private String nationLabel(int nationId) {
+      Nation n = this.plugin.getNationManager().getNation(nationId);
+      return n != null ? n.getName() : "ID:" + nationId;
+   }
+
    private void handleDisband(CommandSender sender, String[] args) {
       if (args.length < 3) {
          this.sendUsage(sender, "disband");
@@ -610,6 +802,284 @@ public class AdminCommand {
    }
 
    /**
+    * {@code /n admin war ...} — 戦争の緊急停止・強制終了・巻き戻し（確定版 §5-9）。
+    * 開戦事由の付与（{@link #handleCasus}）とは独立したサブコマンド。
+    */
+   private void handleWar(CommandSender sender, String[] args) {
+      String op = args.length >= 3 ? args[2].toLowerCase() : "";
+      switch (op) {
+         case "freeze" -> this.handleWarFreeze(sender, args);
+         case "forceend" -> this.handleWarForceEnd(sender, args);
+         case "rollback" -> this.handleWarRollback(sender, args);
+         case "revert-territory" -> this.handleWarRevertTerritory(sender, args);
+         case "flags" -> this.handleWarFlags(sender);
+         default -> this.sendUsage(sender, "war");
+      }
+   }
+
+   /**
+    * {@code /n admin war freeze <on|off> <理由...>} — このサーバーの戦争進行を緊急停止する。
+    * 効くのはこのサーバーだけ（war-freeze.yml。{@link com.example.nationsystem.managers.WarGuardManager} 参照）。
+    */
+   private void handleWarFreeze(CommandSender sender, String[] args) {
+      if (args.length < 5 || !args[3].equalsIgnoreCase("on") && !args[3].equalsIgnoreCase("off")) {
+         this.sendUsage(sender, "war");
+         sender.sendMessage(Component.text("理由は省略できません（監査ログに残すため）。", NamedTextColor.RED));
+         return;
+      }
+
+      boolean on = args[3].equalsIgnoreCase("on");
+      String reason = String.join(" ", Arrays.asList(args).subList(4, args.length));
+      String error = this.plugin.getWarGuardManager().setFrozen(sender, on, reason);
+      if (error != null) {
+         sender.sendMessage(Component.text(error, NamedTextColor.RED));
+         return;
+      }
+
+      if (on) {
+         sender.sendMessage(Component.text("このサーバーの戦争進行を緊急停止しました（新規宣戦・受諾・コアヒット・旗進行を拒否）。", NamedTextColor.GREEN));
+      } else {
+         sender.sendMessage(Component.text("このサーバーの戦争の緊急停止を解除しました。", NamedTextColor.GREEN));
+      }
+
+      // freeze はサーバーごとの状態。言わないと3台まとめて止まったと誤解される。
+      sender.sendMessage(
+         Component.text("※この停止はこのサーバーにだけ効きます。hub / main / sigen それぞれで実行が必要です。", NamedTextColor.YELLOW)
+      );
+      this.plugin.getAdminAudit().record(sender, "WAR_FREEZE", 0, null, (on ? "on" : "off") + " reason=" + reason);
+   }
+
+   /**
+    * {@code /n admin war forceend <国名> <rollback|keep>} — 強制終了と後始末をひと続きで行う。
+    * 建築復元をどうするか（rollback=即復元 / keep=復元予約を破棄）を必ず指定させる。
+    */
+   private void handleWarForceEnd(CommandSender sender, String[] args) {
+      if (args.length < 5) {
+         this.sendUsage(sender, "war");
+         sender.sendMessage(Component.text("rollback（建築を即復元）か keep（復元しない）の指定は省略できません。", NamedTextColor.RED));
+         return;
+      }
+
+      String mode = args[4].toLowerCase();
+      if (!mode.equals("rollback") && !mode.equals("keep")) {
+         this.sendUsage(sender, "war");
+         return;
+      }
+
+      Nation n = this.resolveNation(sender, args[3]);
+      if (n == null) {
+         return;
+      }
+
+      War war = this.plugin.getWarManager().getWarAsMember(n.getId());
+      if (war == null) {
+         sender.sendMessage(Component.text("国家「" + n.getName() + "」は現在戦争していません。", NamedTextColor.RED));
+         return;
+      }
+
+      if (!war.isDbBacked()) {
+         // 旧フロー（メモリのみ）の戦争には復元予約が無い。強制終了だけ行う。
+         this.plugin.getWarManager().forceEndWar(sender, n.getName());
+         sender.sendMessage(Component.text("旧フローの戦争のため、rollback / keep の指定は適用されません（復元対象がありません）。", NamedTextColor.YELLOW));
+         this.plugin.getAdminAudit().record(sender, "WAR_FORCEEND", n.getId(), n.getName(), "war=0(legacy) mode=" + mode);
+         return;
+      }
+
+      final int warId = war.getId();
+      this.plugin.getWarManager().forceEndWar(sender, n.getName());
+      // forceEndWar は ENDED への遷移を非同期で取りにいく。復元側が「終戦済み」を前提に
+      // 動けるよう、3秒（他サーバーのポーリング1回ぶんの余裕）置いてから呼ぶ。
+      if (mode.equals("rollback")) {
+         Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getWarRestoreManager().executePending(warId, sender), 60L);
+         sender.sendMessage(Component.text("戦争 #" + warId + " の建築復元を3秒後に実行します。", NamedTextColor.GREEN));
+      } else {
+         Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getWarRestoreManager().discard(warId, sender), 60L);
+         sender.sendMessage(Component.text("戦争 #" + warId + " の復元予約を3秒後に破棄します（建築は現状のまま）。", NamedTextColor.GREEN));
+      }
+
+      this.plugin.getAdminAudit().record(sender, "WAR_FORCEEND", n.getId(), n.getName(), "war=" + warId + " mode=" + mode);
+   }
+
+   /**
+    * {@code /n admin war rollback <warId>} — 復元予約を warId 指定で直接実行する。
+    * 再起動でリカバリされなかった予約を手で流すための入口。
+    */
+   private void handleWarRollback(CommandSender sender, String[] args) {
+      Integer warId = this.parseWarId(sender, args);
+      if (warId == null) {
+         return;
+      }
+
+      this.plugin.getWarRestoreManager().executePending(warId, sender);
+      this.plugin.getAdminAudit().record(sender, "WAR_ROLLBACK", 0, null, "war=" + warId);
+   }
+
+   /**
+    * {@code /n admin war revert-territory <warId>} — その戦争の TERRITORY_TRANSFER を
+    * {@code {war_events}} から逆適用し、領土を移転前の国へ戻す。
+    *
+    * <p>戦後に所有が変わっていたチャンク（勝者が手放した・第三国が領有した等）はスキップして
+    * 件数だけ報告する。同一チャンクが複数回移転していた場合は最新の1件だけを見る。
+    * 領土キャッシュの書き換えはこのサーバーだけなので、他の2台では {@code /n admin resync} が要る。
+    */
+   private void handleWarRevertTerritory(CommandSender sender, String[] args) {
+      Integer warId = this.parseWarId(sender, args);
+      if (warId == null) {
+         return;
+      }
+
+      // 管理コマンドなので同期読みでよい（他の admin サブと同じ流儀）
+      List<String[]> events = this.plugin.getWarManager().getEventLog().findByWar(warId);
+      int reverted = 0;
+      int skippedChanged = 0;
+      int skippedParse = 0;
+      Set<String> seen = new HashSet<>();
+
+      // 新しい順にたどり、チャンクごとに最後の移転だけを逆適用する
+      for (int i = events.size() - 1; i >= 0; i--) {
+         String[] row = events.get(i);
+         if (!"TERRITORY_TRANSFER".equals(row[2])) {
+            continue;
+         }
+
+         String detail = row[4];
+         String world = extractJsonString(detail, "world");
+         Integer cx = extractJsonInt(detail, "cx", "chunk_x");
+         Integer cz = extractJsonInt(detail, "cz", "chunk_z");
+         Integer from = extractJsonInt(detail, "from", "from_nation", "prev_nation_id");
+         Integer to = extractJsonInt(detail, "to", "to_nation", "new_nation_id");
+         if (world == null || cx == null || cz == null || from == null || to == null) {
+            skippedParse++;
+            continue;
+         }
+
+         if (!seen.add(world + "," + cx + "," + cz)) {
+            continue;
+         }
+
+         Integer current = this.plugin.getTerritoryManager().getNationAt(world, cx, cz);
+         if (current == null || current.intValue() != to.intValue()) {
+            // 戦後に所有が変わっている。黙って戻すと現所有者の土地を消すことになるので触らない。
+            skippedChanged++;
+            continue;
+         }
+
+         if (!this.plugin.getTerritoryManager().unclaimChunk(to, world, cx, cz)) {
+            skippedChanged++;
+            continue;
+         }
+
+         this.plugin.getTerritoryManager().claimChunk(from, world, cx, cz);
+         reverted++;
+      }
+
+      if (reverted == 0 && skippedChanged == 0 && skippedParse == 0) {
+         sender.sendMessage(Component.text("戦争 #" + warId + " に TERRITORY_TRANSFER の記録はありません。", NamedTextColor.YELLOW));
+         return;
+      }
+
+      sender.sendMessage(
+         Component.text(
+            "戦争 #" + warId + " の領土移転を逆適用しました: 戻した " + reverted + "件 / 所有が変わっていてスキップ " + skippedChanged
+               + "件 / 記録を解析できずスキップ " + skippedParse + "件",
+            NamedTextColor.GREEN
+         )
+      );
+      sender.sendMessage(
+         Component.text("※他の2台の領土キャッシュは古いままです。hub / main / sigen の残りで /n admin resync を実行してください。", NamedTextColor.YELLOW)
+      );
+      this.plugin.getAdminAudit()
+         .record(sender, "WAR_REVERT_TERRITORY", 0, null, "war=" + warId + " reverted=" + reverted + " skippedChanged=" + skippedChanged + " skippedParse=" + skippedParse);
+   }
+
+   /** {@code /n admin war flags} — features.war-* 7フラグの、このサーバーの実効値を表示する。 */
+   private void handleWarFlags(CommandSender sender) {
+      List<String> keys = List.of(
+         "features.war-logging",
+         "features.war-justification",
+         "features.war-rules-gui",
+         "features.war-occupation",
+         "features.war-protection-break",
+         "features.war-auto-rollback",
+         "features.war-pvp-override"
+      );
+      String server = this.plugin.getWarManager().getEventLog().serverName();
+      sender.sendMessage(Component.text("=== 戦争フラグ（server-name: " + server + " の実効値） ===", NamedTextColor.GOLD));
+      StringBuilder joined = new StringBuilder("server=" + server);
+
+      for (String key : keys) {
+         String value = this.plugin.getConfigManager().getEffective(key);
+         sender.sendMessage(Component.text(" " + key + " = " + value, NamedTextColor.GRAY));
+         joined.append(' ').append(key.substring("features.".length())).append('=').append(value);
+      }
+
+      boolean frozen = this.plugin.getWarGuardManager().isFrozen();
+      sender.sendMessage(
+         Component.text(
+            " freeze = " + frozen + (frozen ? "（理由: " + this.plugin.getWarGuardManager().getFreezeReason() + "）" : ""),
+            frozen ? NamedTextColor.RED : NamedTextColor.GRAY
+         )
+      );
+      sender.sendMessage(Component.text("※3台の突き合わせは hub / main / sigen それぞれでこのコマンドを実行してください。", NamedTextColor.YELLOW));
+      joined.append(" freeze=").append(frozen);
+      this.plugin.getAdminAudit().record(sender, "WAR_FLAGS", 0, null, joined.toString());
+   }
+
+   /**
+    * {@code /n admin war rollback|revert-territory <warId>} の warId を読む。
+    *
+    * @return 受理できなければ null（メッセージは送信済み）
+    */
+   private Integer parseWarId(CommandSender sender, String[] args) {
+      if (args.length < 4) {
+         this.sendUsage(sender, "war");
+         return null;
+      }
+
+      try {
+         int warId = Integer.parseInt(args[3]);
+         if (warId <= 0) {
+            sender.sendMessage(Component.text("warId は 1 以上で指定してください: " + args[3], NamedTextColor.RED));
+            return null;
+         }
+
+         return warId;
+      } catch (NumberFormatException e) {
+         sender.sendMessage(Component.text("warId は整数で指定してください: " + args[3], NamedTextColor.RED));
+         return null;
+      }
+   }
+
+   /** war_events の detail（手組み JSON）から文字列値を1つ取り出す。無ければ null。 */
+   private static String extractJsonString(String json, String key) {
+      if (json == null) {
+         return null;
+      }
+
+      Matcher m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+      return m.find() ? m.group(1) : null;
+   }
+
+   /** war_events の detail から整数値を1つ取り出す。キーは別名込みで先勝ち。無ければ null。 */
+   private static Integer extractJsonInt(String json, String... keys) {
+      if (json == null) {
+         return null;
+      }
+
+      for (String key : keys) {
+         Matcher m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*(-?\\d+)").matcher(json);
+         if (m.find()) {
+            try {
+               return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+         }
+      }
+
+      return null;
+   }
+
+   /**
     * タブ補完。{@code args[0]} は "admin"。サブコマンド名は権限を持つものだけ出す。
     */
    public List<String> complete(CommandSender sender, String[] args) {
@@ -639,6 +1109,8 @@ public class AdminCommand {
             case "debt" -> this.filterPrefix(List.of("set"), args[2]);
             case "member" -> this.filterPrefix(List.of("remove"), args[2]);
             case "config" -> this.filterPrefix(List.of("list", "get", "set"), args[2]);
+            case "casus" -> this.filterPrefix(List.of("grant", "confirm", "list", "revoke"), args[2]);
+            case "war" -> this.filterPrefix(List.of("freeze", "forceend", "rollback", "revert-territory", "flags"), args[2]);
             default -> new ArrayList<String>();
          };
       }
@@ -651,6 +1123,14 @@ public class AdminCommand {
                ? this.filterPrefix(this.plugin.getConfigManager().listKeys(), args[3])
                : new ArrayList<String>();
             case "role" -> this.filterPrefix(List.of("list", "sweep"), args[3]);
+            case "casus" -> args[2].equalsIgnoreCase("grant") || args[2].equalsIgnoreCase("list")
+               ? this.nationNames(args[3])
+               : new ArrayList<String>();
+            case "war" -> switch (args[2].toLowerCase()) {
+               case "freeze" -> this.filterPrefix(List.of("on", "off"), args[3]);
+               case "forceend" -> this.nationNames(args[3]);
+               default -> new ArrayList<String>();
+            };
             case "disband" -> this.filterPrefix(List.of("confirm"), args[3]);
             default -> new ArrayList<String>();
          };
@@ -659,6 +1139,20 @@ public class AdminCommand {
       if (args.length == 5 && sub.equals("disband") && args[3].equalsIgnoreCase("confirm")) {
          // 確認用の国名。1つ目に打った名前をそのまま出す。
          return this.filterPrefix(List.of(args[2]), args[4]);
+      }
+
+      if (args.length == 5 && sub.equals("war") && args[2].equalsIgnoreCase("forceend")) {
+         return this.filterPrefix(List.of("rollback", "keep"), args[4]);
+      }
+
+      if (sub.equals("casus") && args[2].equalsIgnoreCase("grant")) {
+         if (args.length == 5) {
+            return this.filterPrefix(List.of("against"), args[4]);
+         }
+
+         if (args.length == 6) {
+            return this.nationNames(args[5]);
+         }
       }
 
       return new ArrayList<>();
@@ -757,5 +1251,11 @@ public class AdminCommand {
       }
 
       return out;
+   }
+
+   /** casus grant の確認待ち1件。国名は表示用に grant 時点のものを持ち回る。 */
+   private static record PendingCasusGrant(
+      int holderNationId, String holderName, int targetNationId, String targetName, String reason, long createdAtMillis
+   ) {
    }
 }

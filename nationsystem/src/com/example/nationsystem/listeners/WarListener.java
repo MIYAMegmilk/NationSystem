@@ -64,6 +64,14 @@ public class WarListener implements Listener {
                      return;
                   }
 
+                  if (war.isDbBacked()) {
+                     // 新フロー（1.5）はヒットカウント制。ダメージ量は見ず「殴った回数」を DB で数える。
+                     // 同一プレイヤーのスロットル（500ms）は hitDbCore 側で行う
+                     event.setDamage(0.0);
+                     this.plugin.getWarManager().hitDbCore(attacker, war, coreNationId);
+                     return;
+                  }
+
                   double damage = event.getFinalDamage();
                   event.setDamage(0.0);
                   this.plugin.getWarManager().damageCore(attacker, coreNationId, damage);
