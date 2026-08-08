@@ -143,6 +143,11 @@ public class GUIManager {
       public int occupationRatioPercent;
       /** 必要占有量（定数モードのチャンク数）。 */
       public int occupationConstant;
+      /**
+       * KeepInventory。ON なら交戦者は戦争中の死亡で持ち物・経験値を落とさない。
+       * 初期値は config（war.limits.keep-inventory-default）から入れる。
+       */
+      public boolean keepInventory;
 
       public WarRulesDraft(int targetNationId) {
          this.targetNationId = targetNationId;
@@ -716,6 +721,7 @@ public class GUIManager {
          draft.flagCooldownSeconds = cfg.warLimitFlagCooldownSeconds.def;
          draft.occupationRatioPercent = cfg.warLimitOccupationRatioPercent.def;
          draft.occupationConstant = cfg.warLimitOccupationConstant.def;
+         draft.keepInventory = cfg.warKeepInventoryDefault;
          this.warRulesDrafts.put(player.getUniqueId(), draft);
       }
 
@@ -735,6 +741,7 @@ public class GUIManager {
          draft.occupationMode = WarRules.OccupationRequirement.Mode.RATIO;
          draft.occupationRatioPercent = cfg.warLimitOccupationRatioPercent.def;
          draft.occupationConstant = cfg.warLimitOccupationConstant.def;
+         draft.keepInventory = cfg.warKeepInventoryDefault;
       }
 
       // 4チャンク以下の国は占領を選べない。編集中に相手の領土が減った場合もここで戻す
@@ -899,6 +906,38 @@ public class GUIManager {
             "max_combatants"
          )
       );
+
+      // KeepInventory（17）。事由による一方的宣戦では config 既定で固定して触れない
+      if (draft.casus) {
+         inv.setItem(
+            17,
+            this.createItem(
+               Material.GRAY_STAINED_GLASS_PANE,
+               "<gray><s>KeepInventory</s></gray>",
+               List.of(
+                  "<red>一方的宣戦では変更できません</red>",
+                  "<gray>サーバー既定の <white>" + (cfg.warKeepInventoryDefault ? "ON" : "OFF") + "</white> で固定されます。</gray>"
+               )
+            )
+         );
+      } else {
+         inv.setItem(
+            17,
+            this.tagString(
+               this.createItem(
+                  draft.keepInventory ? Material.TOTEM_OF_UNDYING : Material.GRAY_DYE,
+                  draft.keepInventory ? "<green><bold>✔ KeepInventory</bold></green>" : "<gray>✖ KeepInventory</gray>",
+                  List.of(
+                     "<gray>ONにすると交戦者は戦争中の死亡で持ち物を落としません。</gray>",
+                     draft.keepInventory ? "<green>現在: ON（落とさない）</green>" : "<dark_gray>現在: OFF（落とす）</dark_gray>",
+                     "<yellow>クリックで切り替え</yellow>"
+                  )
+               ),
+               this.warActionKey,
+               "toggle_keepinv"
+            )
+         );
+      }
 
       // 開戦日時（19〜23）。時刻の 19〜23時JST への丸めは開戦処理側が行う
       this.setStartTimeItem(inv, 19, draft, 6, "start_6");
@@ -1230,6 +1269,16 @@ public class GUIManager {
             rules.practiceMode()
                ? List.of("<gray>費用なし・領土移転なし・すべて復元・戦績に残りません。</gray>")
                : List.of("<gray>通常の戦争です。</gray>")
+         )
+      );
+      inv.setItem(
+         16,
+         this.createItem(
+            rules.keepInventory() ? Material.TOTEM_OF_UNDYING : Material.GRAY_DYE,
+            rules.keepInventory() ? "<green><bold>✔ KeepInventory</bold></green>" : "<gray>✖ KeepInventory</gray>",
+            rules.keepInventory()
+               ? List.of("<gray>交戦者は戦争中の死亡で持ち物・経験値を落としません。</gray>")
+               : List.of("<gray>戦争中の死亡で持ち物を落とします（通常どおり）。</gray>")
          )
       );
 

@@ -3,6 +3,7 @@ package com.example.nationsystem.listeners;
 import com.example.nationsystem.NationPlugin;
 import com.example.nationsystem.models.Nation;
 import com.example.nationsystem.models.War;
+import com.example.nationsystem.models.WarRules;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -13,6 +14,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 
 public class WarListener implements Listener {
@@ -53,6 +55,46 @@ public class WarListener implements Listener {
                + (war.getScheduledStart() != null ? war.getScheduledStart().toString().replace('T', ' ') : "（時刻不明）"), NamedTextColor.RED));
          }
       }, 60L);
+   }
+
+   /**
+    * 戦争ごとの KeepInventory ルール（1.6）。交戦者（両国＋援軍国の国民）が
+    * ACTIVE な戦争の最中に死んだとき、KeepInv ありの戦争なら持ち物・経験値を落とさない。
+    *
+    * <p>演習モードは KeepInv の選択にかかわらず常に落とさない扱いにする
+    * （費用0・全復元の演習で持ち物だけ失われるのは体験が悪い）。
+    *
+    * <p>LOWEST で先に KeepInv と drops のクリアを済ませる。setKeepInventory(true) と
+    * drops のクリアは必ずセットで行う（クリアしないとインベントリが残ったうえで
+    * drops も落ち、複製になる）。あとから CombatListener（NORMAL）が足す賞金首は
+    * クリアの後なので**首だけは落ちる**。持ち物は守られるが、指名手配の賞金と
+    * 手配解除（resetCriminalStatus）の整合は崩れない（わざと死んで手配だけ消す
+    * 抜け道を作らないため）。
+    */
+   @EventHandler(
+      priority = EventPriority.LOWEST
+   )
+   public void onWarDeath(PlayerDeathEvent event) {
+      Player victim = event.getEntity();
+      int nationId = this.plugin.getNationManager().getPlayerNationId(victim.getUniqueId());
+      if (nationId == -1) {
+         return;
+      }
+
+      War war = this.plugin.getWarManager().getWarAsMember(nationId);
+      if (war == null || war.getStatus() != War.WarStatus.ACTIVE) {
+         return;
+      }
+
+      WarRules rules = war.getRules();
+      if (rules == null || (!rules.keepInventory() && !rules.practiceMode())) {
+         return;
+      }
+
+      event.setKeepInventory(true);
+      event.getDrops().clear();
+      event.setKeepLevel(true);
+      event.setDroppedExp(0);
    }
 
    @EventHandler(

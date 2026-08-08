@@ -40,6 +40,10 @@ import java.util.List;
  * @param flagMaxActive      攻撃側が同時に立てられる旗の本数（占領戦のみ使用）
  * @param flagCooldownSeconds 旗が折られたチャンクへ再設置できるまでの秒数（占領戦のみ使用）
  * @param occupation         必要占有量（占領戦のみ使用）。割合モードか定数モードかを持つ
+ * @param keepInventory      戦争中の死亡で持ち物・経験値を落とさないか。
+ *                           対象は交戦者（両国＋援軍国の国民）で、戦争が ACTIVE の間だけ。
+ *                           事由による一方的宣戦では config 既定
+ *                           （{@code war.limits.keep-inventory-default}）で固定される
  */
 public record WarRules(
       WarRules.VictoryCondition victory,
@@ -53,7 +57,8 @@ public record WarRules(
       int combatMinutes,
       int flagMaxActive,
       int flagCooldownSeconds,
-      WarRules.OccupationRequirement occupation
+      WarRules.OccupationRequirement occupation,
+      boolean keepInventory
 ) {
    /**
     * 値域だけを検査する。

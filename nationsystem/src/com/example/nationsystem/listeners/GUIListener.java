@@ -764,6 +764,7 @@ public class GUIListener implements Listener {
          case "toggle_protection" -> draft.protectionOff = !draft.protectionOff;
          case "toggle_looting" -> draft.lootingAllowed = !draft.lootingAllowed;
          case "toggle_practice" -> draft.practiceMode = !draft.practiceMode;
+         case "toggle_keepinv" -> draft.keepInventory = !draft.keepInventory;
          case "max_combatants" -> draft.maxCombatants = switch (draft.maxCombatants) {
             case 0 -> 8;
             case 8 -> 5;
@@ -889,7 +890,8 @@ public class GUIListener implements Listener {
          draft.combatMinutes,
          draft.flagMaxActive,
          draft.flagCooldownSeconds,
-         new WarRules.OccupationRequirement(draft.occupationMode, draft.occupationValue())
+         new WarRules.OccupationRequirement(draft.occupationMode, draft.occupationValue()),
+         draft.keepInventory
       );
       List<String> errors = casusNow
          ? this.plugin.getWarManager().declareWithCasus(player, target.getName(), rules)

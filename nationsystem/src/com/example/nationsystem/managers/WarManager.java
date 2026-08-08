@@ -84,13 +84,13 @@ public class WarManager {
       + " max_combatants, scheduled_start, reparation_cap, practice_mode, attacker_core_hits, defender_core_hits,"
       + " core_max_hits, attacker_core_uuid, defender_core_uuid, noshow_count, winner_id, declared_at, started_at, ended_at, version,"
       + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
-      + " rule_occupation_mode, rule_occupation_value"
+      + " rule_occupation_mode, rule_occupation_value, rule_keep_inventory"
       + " FROM {wars}";
 
    private static final String PROPOSAL_SELECT = "SELECT id, attacker_id, defender_id, victory, protection_off, looting_allowed,"
       + " max_combatants, scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at,"
       + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
-      + " rule_occupation_mode, rule_occupation_value"
+      + " rule_occupation_mode, rule_occupation_value, rule_keep_inventory"
       + " FROM {war_proposals}";
 
    /**
@@ -2029,6 +2029,9 @@ public class WarManager {
             : cfg.warLimitOccupationRatioPercent.def;
       }
 
+      int keepInventoryRaw = rs.getInt("rule_keep_inventory");
+      boolean keepInventory = rs.wasNull() ? cfg.warKeepInventoryDefault : keepInventoryRaw != 0;
+
       return new WarRules(
          victory,
          rs.getInt("protection_off") != 0,
@@ -2041,7 +2044,8 @@ public class WarManager {
          combatMinutes,
          flagMaxActive,
          flagCooldownSeconds,
-         new WarRules.OccupationRequirement(mode, occupationValue)
+         new WarRules.OccupationRequirement(mode, occupationValue),
+         keepInventory
       );
    }
 
@@ -2134,8 +2138,8 @@ public class WarManager {
                   "INSERT INTO {wars} (attacker_id, defender_id, status, victory, protection_off, looting_allowed, max_combatants,"
                      + " scheduled_start, reparation_cap, practice_mode, attacker_core_hits, defender_core_hits, core_max_hits,"
                      + " noshow_count, declared_at, started_at, rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active,"
-                     + " rule_flag_cooldown_seconds, rule_occupation_mode, rule_occupation_value, version)"
-                     + " VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,0)"
+                     + " rule_flag_cooldown_seconds, rule_occupation_mode, rule_occupation_value, rule_keep_inventory, version)"
+                     + " VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,?,0)"
                ),
                Statement.RETURN_GENERATED_KEYS
             );
@@ -2160,6 +2164,7 @@ public class WarManager {
             ps.setInt(18, rules.flagCooldownSeconds());
             ps.setString(19, rules.occupation().mode().name());
             ps.setInt(20, rules.occupation().value());
+            ps.setInt(21, rules.keepInventory() ? 1 : 0);
             ps.executeUpdate();
 
             try (ResultSet rs = ps.getGeneratedKeys()) {
@@ -2253,8 +2258,8 @@ public class WarManager {
                "INSERT INTO {war_proposals} (attacker_id, defender_id, victory, protection_off, looting_allowed, max_combatants,"
                   + " scheduled_start, reparation_cap, practice_mode, casus_belli_id, status, created_at, expires_at,"
                   + " rule_flag_capture_seconds, rule_combat_minutes, rule_flag_max_active, rule_flag_cooldown_seconds,"
-                  + " rule_occupation_mode, rule_occupation_value)"
-                  + " VALUES (?,?,?,?,?,?,?,?,?,NULL,'PENDING',?,?,?,?,?,?,?,?)"
+                  + " rule_occupation_mode, rule_occupation_value, rule_keep_inventory)"
+                  + " VALUES (?,?,?,?,?,?,?,?,?,NULL,'PENDING',?,?,?,?,?,?,?,?,?)"
             ),
             Statement.RETURN_GENERATED_KEYS
          );
@@ -2276,6 +2281,7 @@ public class WarManager {
          ps.setInt(15, rules.flagCooldownSeconds());
          ps.setString(16, rules.occupation().mode().name());
          ps.setInt(17, rules.occupation().value());
+         ps.setInt(18, rules.keepInventory() ? 1 : 0);
          ps.executeUpdate();
 
          try (ResultSet rs = ps.getGeneratedKeys()) {
@@ -2463,6 +2469,8 @@ public class WarManager {
     * [min, max] へ丸める。事由による一方的宣戦（{@code forceDefaults=true}）では
     * プレイヤーが変更できない項目なので、丸めではなくサーバー既定値で上書きする。
     * 占有量の指定が無い（null）ときは割合モードの既定値を入れる。
+    * KeepInventory（boolean）も他の数値ルールと同様、事由戦では config 既定
+    * （{@code war.limits.keep-inventory-default}）で固定する。
     *
     * @param rules null なら null のまま返す（null の拒否は {@link WarRules#validate} の役目）
     */
@@ -2477,6 +2485,7 @@ public class WarManager {
       int flagMaxActive;
       int flagCooldownSeconds;
       WarRules.OccupationRequirement occupation;
+      boolean keepInventory;
       if (forceDefaults) {
          flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.def;
          combatMinutes = cfg.warLimitCombatMinutes.def;
@@ -2485,6 +2494,7 @@ public class WarManager {
          occupation = new WarRules.OccupationRequirement(
             WarRules.OccupationRequirement.Mode.RATIO, cfg.warLimitOccupationRatioPercent.def
          );
+         keepInventory = cfg.warKeepInventoryDefault;
       } else {
          flagCaptureSeconds = cfg.warLimitFlagCaptureSeconds.clamp(rules.flagCaptureSeconds());
          combatMinutes = cfg.warLimitCombatMinutes.clamp(rules.combatMinutes());
@@ -2501,6 +2511,8 @@ public class WarManager {
                : cfg.warLimitOccupationRatioPercent;
             occupation = new WarRules.OccupationRequirement(given.mode(), limit.clamp(given.value()));
          }
+
+         keepInventory = rules.keepInventory();
       }
 
       return new WarRules(
@@ -2515,7 +2527,8 @@ public class WarManager {
          combatMinutes,
          flagMaxActive,
          flagCooldownSeconds,
-         occupation
+         occupation,
+         keepInventory
       );
    }
 

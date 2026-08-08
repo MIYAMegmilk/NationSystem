@@ -424,6 +424,11 @@ public class DatabaseManager {
          this.addColumnIfMissing(stmt, "war_proposals", "rule_flag_cooldown_seconds INT");
          this.addColumnIfMissing(stmt, "war_proposals", "rule_occupation_mode VARCHAR(8)");
          this.addColumnIfMissing(stmt, "war_proposals", "rule_occupation_value INT");
+         // 戦争ごとの KeepInventory（1.6）。ON なら交戦者は戦争中の死亡で持ち物を落とさない。
+         // 既存行の NULL は読み出し側（WarManager.readRules）が
+         // war.limits.keep-inventory-default で補完する（他の rule_* 列と同じ流儀）
+         this.addColumnIfMissing(stmt, "wars", "rule_keep_inventory INTEGER");
+         this.addColumnIfMissing(stmt, "war_proposals", "rule_keep_inventory INTEGER");
       } catch (SQLException e) {
          this.warn("スキーマの更新に失敗しました", e);
       }

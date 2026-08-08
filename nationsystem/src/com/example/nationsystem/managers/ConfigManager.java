@@ -105,6 +105,11 @@ public class ConfigManager {
    public ConfigManager.RuleLimit warLimitOccupationRatioPercent;
    /** 必要占有量（定数モード・チャンク数）。キー {@code war.limits.occupation-constant}。 */
    public ConfigManager.RuleLimit warLimitOccupationConstant;
+   /**
+    * KeepInventory の既定値。他の limits と違い min/max を持たない単一の ON/OFF で、
+    * 事由による一方的宣戦ではこの値で固定される。キー {@code war.limits.keep-inventory-default}。
+    */
+   public boolean warKeepInventoryDefault;
    private final Map<Integer, Double> levelCosts = new HashMap<>();
    private final Map<Integer, Integer> levelSizes = new HashMap<>();
    /** レベル -> 領有できるチャンク数の上限。config の {@code levels.<lv>.max-chunks}。 */
@@ -253,6 +258,7 @@ public class ConfigManager {
       this.warLimitFlagCooldownSeconds = readLimit(config, "war.limits.flag-cooldown-seconds", 60, 10, 300, 30);
       this.warLimitOccupationRatioPercent = readLimit(config, "war.limits.occupation-ratio-percent", 25, 25, 100, 25);
       this.warLimitOccupationConstant = readLimit(config, "war.limits.occupation-constant", 5, 1, 20, 1);
+      this.warKeepInventoryDefault = config.getBoolean("war.limits.keep-inventory-default", false);
    }
 
    /**
