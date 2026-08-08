@@ -2522,7 +2522,8 @@ public class WarManager {
          rules.maxCombatants(),
          rules.scheduledStart(),
          rules.reparationCap(),
-         rules.practiceMode(),
+         // 演習モードは 2026-08-08 に撤去（ユーザー決定）。どの経路から来ても常に通常戦争にする
+         false,
          flagCaptureSeconds,
          combatMinutes,
          flagMaxActive,

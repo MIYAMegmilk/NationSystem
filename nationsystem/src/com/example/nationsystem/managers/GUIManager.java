@@ -872,23 +872,9 @@ public class GUIManager {
          );
       }
 
-      // 演習モード（15）
-      inv.setItem(
-         15,
-         this.tagString(
-            this.createItem(
-               draft.practiceMode ? Material.LIME_DYE : Material.GRAY_DYE,
-               draft.practiceMode ? "<green><bold>✔ 演習モード</bold></green>" : "<gray>✖ 演習モード</gray>",
-               List.of(
-                  "<gray>費用なし・領土移転なし・すべて復元・戦績に残りません。</gray>",
-                  draft.practiceMode ? "<green>現在: 演習</green>" : "<dark_gray>現在: 通常の戦争</dark_gray>",
-                  "<yellow>クリックで切り替え</yellow>"
-               )
-            ),
-            this.warActionKey,
-            "toggle_practice"
-         )
-      );
+      // 演習モードの選択肢は 2026-08-08 のテスト後に撤去した（ユーザー決定）。
+      // WarRules.practiceMode 自体は残っているが、GUI からは常に false で渡り、
+      // WarManager.applyRuleLimits でも false に強制される。スロット15は空けておく。
 
       // 参戦人数の上限（16）。クリックで 無制限 → 8 → 5 → 3 → 無制限 と巡回
       inv.setItem(

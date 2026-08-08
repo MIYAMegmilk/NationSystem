@@ -763,7 +763,8 @@ public class GUIListener implements Listener {
          case "victory_occupation" -> draft.victory = WarRules.VictoryCondition.OCCUPATION;
          case "toggle_protection" -> draft.protectionOff = !draft.protectionOff;
          case "toggle_looting" -> draft.lootingAllowed = !draft.lootingAllowed;
-         case "toggle_practice" -> draft.practiceMode = !draft.practiceMode;
+         // 演習モードは 2026-08-08 に撤去（GUI に項目が無いので通常は到達しない。保険で常に false）
+         case "toggle_practice" -> draft.practiceMode = false;
          case "toggle_keepinv" -> draft.keepInventory = !draft.keepInventory;
          case "max_combatants" -> draft.maxCombatants = switch (draft.maxCombatants) {
             case 0 -> 8;
