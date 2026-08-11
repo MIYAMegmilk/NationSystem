@@ -875,8 +875,10 @@ public class GUIListener implements Listener {
          return;
       }
 
-      // 19〜23時JST への丸めは WarManager の責務。ここは「今から何時間後か」を ISO-8601 で渡すだけ
-      String scheduledStart = draft.startHours == null ? null : LocalDateTime.now().plusHours(draft.startHours).withSecond(0).withNano(0).toString();
+      // 「今から何時間後か」から実際の開戦日時を出すのは WarManager の責務。
+      // ここで LocalDateTime.now() を使ってはいけない —— 本番コンテナは UTC なので、
+      // それだと 19〜23時 の枠が日本時間の午前4〜8時になる（2026-08-10 の不具合）。
+      String scheduledStart = this.plugin.getWarManager().computeScheduledStart(draft.startHours);
       // 賠償上限（敗戦国庫30%換算）は開戦処理側で確定する。GUI では扱わないので 0 を渡す。
       // 数値ルール5項目の limits への丸め（と事由戦での既定値固定）は WarManager 側が行う
       WarRules rules = new WarRules(

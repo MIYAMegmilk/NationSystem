@@ -399,6 +399,9 @@ public class DatabaseManager {
          this.addColumnIfMissing(stmt, "nations", "immune_until TEXT");
          this.addColumnIfMissing(stmt, "player_stats", "contribution REAL DEFAULT 0");
          this.addColumnIfMissing(stmt, "nations", "cap_warn_since TEXT");
+         // 国名の変更（1.6.4）。最後に改名した日時を持ち、/nation name のクールタイム判定に使う。
+         // 既存行は NULL のまま＝一度も改名していない扱いになり、初回は待たずに改名できる。
+         this.addColumnIfMissing(stmt, "nations", "renamed_at VARCHAR(32)");
          // 国家ロール（1.3）。3台が同時に起動しても、遅れた側は duplicate column で握り潰されるだけなので安全。
          this.addColumnIfMissing(stmt, "player_stats", "role_id INTEGER DEFAULT -1");
          // 戦争システム再設計（1.5 phase 0）。占領で得た土地（SPOILS）を通常の領有（CLAIM）と

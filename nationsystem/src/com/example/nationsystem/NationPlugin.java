@@ -13,6 +13,7 @@ import com.example.nationsystem.listeners.CoreBlockListener;
 import com.example.nationsystem.listeners.CrimeListener;
 import com.example.nationsystem.listeners.FlagListener;
 import com.example.nationsystem.listeners.GUIListener;
+import com.example.nationsystem.listeners.MobProtectionListener;
 import com.example.nationsystem.listeners.NPCListener;
 import com.example.nationsystem.listeners.ProtectionListener;
 import com.example.nationsystem.listeners.PvpListener;
@@ -100,6 +101,7 @@ public class NationPlugin extends JavaPlugin {
          this.getServer().getPluginManager().registerEvents(new TerritoryListener(this), this);
          this.getServer().getPluginManager().registerEvents(new ProtectionListener(this), this);
          this.getServer().getPluginManager().registerEvents(new ContainerProtectionListener(this), this);
+         this.getServer().getPluginManager().registerEvents(new MobProtectionListener(this), this);
          this.getServer().getPluginManager().registerEvents(new CrimeListener(this), this);
          this.getServer().getPluginManager().registerEvents(new CombatListener(this), this);
          this.getServer().getPluginManager().registerEvents(new WarListener(this), this);

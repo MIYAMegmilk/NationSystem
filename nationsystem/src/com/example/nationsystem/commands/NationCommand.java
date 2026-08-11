@@ -31,6 +31,16 @@ public class NationCommand implements TabExecutor {
       this.roleCommand = new RoleCommand(plugin);
    }
 
+   /**
+    * 管理者向けサブコマンド（getfile / spawnnpc / deletenpc）を使えるか。
+    *
+    * <p>実行時の拒否とタブ補完の絞り込みで同じ判定を使うためにここへ出した。
+    * 片方だけ直すと「補完には出るのに実行できない」が元どおりになる。
+    */
+   private static boolean isNationAdmin(CommandSender sender) {
+      return sender.isOp() || sender.hasPermission("nation.admin");
+   }
+
    @Override
    public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
       // admin はコンソールからも実行できるようにするため、Player 判定より前で委譲する。
@@ -103,11 +113,26 @@ public class NationCommand implements TabExecutor {
                return true;
             }
 
-            if (sub.equals("getfile") && (player.isOp() || player.hasPermission("nation.admin"))) {
+            if (sub.equals("getfile")) {
+               // 権限が無いときに黙って抜けると、打っても何も起きないコマンドになる。
+               // タブ補完には出ていたので「使えない」と報告されていた（2026-08-10）。
+               // 機密情報ファイルが無くても /nation だけでメニューは開けるので、それを案内する。
+               if (!isNationAdmin(player)) {
+                  player.sendMessage(Component.text("このコマンドは管理者専用です。", NamedTextColor.RED));
+                  player.sendMessage(Component.text("国家管理メニューは /nation で開けます（機密情報ファイルは不要です）。", NamedTextColor.GRAY));
+                  return true;
+               }
+
                int nid = this.plugin.getNationManager().getPlayerNationId(player.getUniqueId());
                String nationName = nid != -1 ? this.plugin.getNationManager().getNation(nid).getName() : "管理者";
                player.getInventory().addItem(new ItemStack[]{this.plugin.getGuiManager().getConfidentialFile(nationName)});
                player.sendMessage(Component.text(nationName + "の機密情報ファイルを発行しました。", NamedTextColor.GREEN));
+               return true;
+            }
+
+            // getfile と同じ理由で、権限が無いときは黙らずに断る
+            if ((sub.equals("spawnnpc") || sub.equals("deletenpc")) && !player.isOp()) {
+               player.sendMessage(Component.text("このコマンドは管理者専用です。", NamedTextColor.RED));
                return true;
             }
 
@@ -207,6 +232,25 @@ public class NationCommand implements TabExecutor {
                return true;
             }
 
+            if (sub.equals("name")) {
+               // 国名に空白を許すため、2番目以降の引数を全部つなぐ。
+               // 前後の空白は renameNation 側で落とす
+               if (args.length < 2) {
+                  player.sendMessage(Component.text("使い方: /nation name <新しい国名>", NamedTextColor.YELLOW));
+                  return true;
+               }
+
+               String newName = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+               String error = this.plugin.getNationManager().renameNation(player, newName);
+               if (error != null) {
+                  player.sendMessage(Component.text(error, NamedTextColor.RED));
+               } else {
+                  player.sendMessage(Component.text("国名を変更しました。", NamedTextColor.GREEN));
+               }
+
+               return true;
+            }
+
             if (sub.equals("delete")) {
                this.plugin.getNationManager().requestDeleteNation(player);
                return true;
@@ -272,10 +316,18 @@ public class NationCommand implements TabExecutor {
 
       if (args.length == 1) {
          String prefix = args[0].toLowerCase();
-         List<String> subs = List.of(
-            "create", "delete", "home", "list", "war", "claim", "unclaim", "nexus", "getfile", "spawnnpc", "deletenpc", "accept", "refuse", "leave",
-            "invite", "kick", "role"
+         // 管理者専用のものは持っている人にだけ見せる。補完に出ているのに
+         // 押しても何も起きない、という状態を作らないため（2026-08-10）
+         List<String> subs = new ArrayList<>(
+            List.of(
+               "create", "delete", "home", "list", "name", "war", "claim", "unclaim", "nexus", "accept", "refuse",
+               "leave", "invite", "kick", "role"
+            )
          );
+         if (isNationAdmin(sender)) {
+            subs.addAll(List.of("getfile", "spawnnpc", "deletenpc"));
+         }
+
          List<String> matched = new ArrayList<>();
 
          for (String s : subs) {

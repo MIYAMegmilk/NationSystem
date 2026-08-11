@@ -19,6 +19,8 @@ public class Nation {
    private LocalDateTime colonizedAt;
    private LocalDateTime immuneUntil;
    private LocalDateTime capWarnSince;
+   /** 最後に改名した日時。一度も改名していなければ null。{@code /nation name} のクールタイム判定に使う。 */
+   private LocalDateTime renamedAt;
 
    public Nation(
       int id,
@@ -56,6 +58,17 @@ public class Nation {
 
    public String getName() {
       return this.name;
+   }
+
+   /**
+    * 国名を差し替える。
+    *
+    * <p><b>{@code NationManager.renameNation} と、他鯖の改名を取り込む同期からのみ呼ぶこと。</b>
+    * {@code {nations}.name} は UNIQUE なので、DB 側の UPDATE が通ったことを確かめてから
+    * 手元を合わせる。逆順にすると、重複で弾かれた名前がメモリにだけ残る。
+    */
+   public void setName(String name) {
+      this.name = name;
    }
 
    public UUID getLeaderUUID() {
@@ -142,5 +155,14 @@ public class Nation {
 
    public void setCapWarnSince(LocalDateTime capWarnSince) {
       this.capWarnSince = capWarnSince;
+   }
+
+   /** 最後に改名した日時。一度も改名していなければ null（＝クールタイム無しで改名できる）。 */
+   public LocalDateTime getRenamedAt() {
+      return this.renamedAt;
+   }
+
+   public void setRenamedAt(LocalDateTime renamedAt) {
+      this.renamedAt = renamedAt;
    }
 }

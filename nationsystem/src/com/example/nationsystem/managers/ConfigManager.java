@@ -38,6 +38,10 @@ public class ConfigManager {
    public boolean allowCitizenTnt;
    /** true にすると、領土内のチェスト類・額縁・チェスト付きトロッコを国民以外が開けなくなる。 */
    public boolean protectContainers;
+   /** true にすると、領土内の非敵対MOBを国民以外が殺す・刈る・連れ去ることができなくなる。敵対MOBは常に対象外。 */
+   public boolean protectMobs;
+   /** {@code /nation name} で国名を変えたあと、次に変えられるようになるまでの日数。 */
+   public int renameCooldownDays;
    /** 何回逃げ切ったら指名手配になるか。 */
    public int crimeWantedEscapeCount;
    /** 逃走歴が1回以上ある者に付く基礎賞金。 */
@@ -99,6 +103,19 @@ public class ConfigManager {
    public int warScheduleWindowStartHour;
    /** 開戦時刻に指定できる時間帯の終了時（この時ちょうどまで可）。キー {@code war.schedule-window-end-hour}。 */
    public int warScheduleWindowEndHour;
+   /**
+    * 開戦予約の時刻をどのタイムゾーンの壁時計で扱うか。キー {@code war.schedule-timezone}（既定 {@code Asia/Tokyo}）。
+    *
+    * <p><b>本番コンテナのタイムゾーンは UTC。</b> 以前は開戦時刻の計算・検証・発火のすべてが
+    * {@code LocalDateTime.now()}（＝UTC）で動いていたため、「19〜23時」の枠が UTC で評価され、
+    * 実際の開戦が日本時間の午前4〜8時になっていた（2026-08-10 に3件の戦争が該当）。
+    * 開戦時刻に関わる箇所はすべてこのタイムゾーンで揃えること。
+    *
+    * <p><b>ここを他のタイムスタンプに流用しないこと。</b> {@code immune_until} や
+    * {@code expires_at} などは今までどおりサーバー時刻で書かれているので、
+    * JST の「今」と突き合わせると9時間ぶんずれる。
+    */
+   public java.time.ZoneId warScheduleZone;
    // ---- 宣戦GUIの数値ルール（1.6）。プレイヤーが戦争ごとに選ぶ値の範囲を OP が管理する ----
    /** 旗の占有時間（秒）。キー {@code war.limits.flag-capture-seconds}。 */
    public ConfigManager.RuleLimit warLimitFlagCaptureSeconds;
@@ -157,8 +174,10 @@ public class ConfigManager {
       keys.put("nation.setup-cost", Double.class);
       keys.put("nation.nexus-move-cost", Double.class);
       keys.put("nation.home-warmup-seconds", Integer.class);
+      keys.put("nation.rename-cooldown-days", Integer.class);
       keys.put("protection.allow-citizen-tnt", Boolean.class);
       keys.put("protection.protect-containers", Boolean.class);
+      keys.put("protection.protect-mobs", Boolean.class);
       keys.put("war.prep-minutes", Integer.class);
       // 領土内 PvP 禁止（1.6.1）。運用中に切り戻せるよう /n admin config set の対象に入れてある
       keys.put("war.pvp.protect-territory", Boolean.class);
@@ -170,6 +189,27 @@ public class ConfigManager {
       keys.put("crime.increase-per-escape", Double.class);
       keys.put("crime.criminal-duration", Integer.class);
       return keys;
+   }
+
+   /**
+    * タイムゾーン名を読む。読めなければ Asia/Tokyo に落として警告する。
+    *
+    * <p>ここで例外を投げると config の打ち間違いだけでプラグインが起動しなくなる。
+    * 開戦時刻がずれるより起動しないほうが痛いので、既定へ落として続行する。
+    */
+   private java.time.ZoneId readZone(String raw) {
+      String name = raw == null ? "" : raw.trim();
+      if (!name.isEmpty()) {
+         try {
+            return java.time.ZoneId.of(name);
+         } catch (java.time.DateTimeException e) {
+            this.plugin.getLogger().warning(
+               "war.schedule-timezone が不正です（" + name + "）。Asia/Tokyo として扱います: " + e.getMessage()
+            );
+         }
+      }
+
+      return java.time.ZoneId.of("Asia/Tokyo");
    }
 
    public ConfigManager(NationPlugin plugin) {
@@ -196,6 +236,9 @@ public class ConfigManager {
       this.confidentialFileModelData = config.getInt("nation.confidential-file-model-data", 1002);
       this.allowCitizenTnt = config.getBoolean("protection.allow-citizen-tnt", true);
       this.protectContainers = config.getBoolean("protection.protect-containers", true);
+      this.protectMobs = config.getBoolean("protection.protect-mobs", true);
+      // 0 以下なら「クールタイム無し」。負の日数で plusDays が過去を指すのを避けるため下限を 0 にする
+      this.renameCooldownDays = Math.max(0, config.getInt("nation.rename-cooldown-days", 7));
       this.warPrepMinutes = config.getInt("war.prep-minutes", 1);
       this.warCoreHealth = config.getInt("war.core-health", 10);
       this.warDeclareCost = config.getDouble("war.declare-cost", 5000.0);
@@ -261,6 +304,7 @@ public class ConfigManager {
       this.warScheduleMaxHours = Math.max(1, config.getInt("war.schedule-max-hours", 48));
       this.warScheduleWindowStartHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-start-hour", 19)));
       this.warScheduleWindowEndHour = Math.min(23, Math.max(0, config.getInt("war.schedule-window-end-hour", 23)));
+      this.warScheduleZone = this.readZone(config.getString("war.schedule-timezone", "Asia/Tokyo"));
       // 宣戦GUIの数値ルールの範囲（1.6）。キー省略時の既定はここに書いた4値
       this.warLimitFlagCaptureSeconds = readLimit(config, "war.limits.flag-capture-seconds", 300, 60, 600, 60);
       this.warLimitCombatMinutes = readLimit(config, "war.limits.combat-minutes", 30, 10, 60, 5);

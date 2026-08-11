@@ -941,12 +941,16 @@ public class WarManager {
 
    private void tickDbWars() {
       LocalDateTime now = LocalDateTime.now();
+      // 開戦予約だけは war.schedule-timezone の壁時計で比べる。scheduled_start が
+      // その時計で保存されているため。**他の時刻に流用しないこと** —
+      // started_at などはサーバー時刻で書かれているので、混ぜると9時間ずれる。
+      LocalDateTime scheduleNow = LocalDateTime.now(this.plugin.getConfigManager().warScheduleZone);
       long nowMs = System.currentTimeMillis();
 
       for (War war : this.dbWars.values()) {
          this.updateBossBarVisibility(war);
          switch (war.getStatus()) {
-            case SCHEDULED -> this.tickScheduled(war, now);
+            case SCHEDULED -> this.tickScheduled(war, scheduleNow);
             case PREPARING -> this.tickPreparing(war, now);
             case ACTIVE -> this.tickActive(war, now, nowMs);
             default -> {
@@ -2433,6 +2437,53 @@ public class WarManager {
       return errors;
    }
 
+   /**
+    * 宣戦GUIで選ばれた「N時間後」から、実際の開戦日時の文字列を作る。
+    *
+    * <p>時計は {@code war.schedule-timezone}（既定 JST）。**サーバー時刻を使ってはいけない。**
+    * 本番コンテナは UTC なので、UTC で計算すると 19〜23時 の枠が日本時間の午前4〜8時になる。
+    *
+    * <p>出た時刻が時間帯の枠から外れていたら、{@link #snapIntoWindow} で枠の中へ送る。
+    * GUI は以前から「実際の時刻は 19〜23時の枠に調整されます」と表示していたが、
+    * <b>その調整は実装されていなかった</b>（検証して弾くだけだった）。表示どおりに動かす。
+    *
+    * @param hoursFromNow 何時間後か。null ならこの戦争は即時開戦（予約しない）
+    * @return {@code 2026-08-10T21:00} 形式の文字列。{@code hoursFromNow} が null なら null
+    */
+   public String computeScheduledStart(Integer hoursFromNow) {
+      if (hoursFromNow == null) {
+         return null;
+      }
+
+      ConfigManager cfg = this.plugin.getConfigManager();
+      LocalDateTime base = LocalDateTime.now(cfg.warScheduleZone)
+         .plusHours(hoursFromNow)
+         .withSecond(0)
+         .withNano(0);
+      return this.snapIntoWindow(base).toString();
+   }
+
+   /**
+    * 開戦できる時間帯（既定 19〜23時）の中へ送る。枠の中ならそのまま返す。
+    *
+    * <p>枠より前なら同じ日の開始時、枠より後なら翌日の開始時。
+    * 終了時ちょうど（既定 23:00）は枠内として扱う（{@link #validateScheduleWindow} と同じ判定）。
+    */
+   private LocalDateTime snapIntoWindow(LocalDateTime t) {
+      ConfigManager cfg = this.plugin.getConfigManager();
+      int start = cfg.warScheduleWindowStartHour;
+      int end = cfg.warScheduleWindowEndHour;
+
+      int hour = t.getHour();
+      boolean inWindow = hour >= start && (hour < end || (hour == end && t.getMinute() == 0));
+      if (inWindow) {
+         return t;
+      }
+
+      LocalDateTime sameDay = t.withHour(start).withMinute(0);
+      return t.isBefore(sameDay) ? sameDay : sameDay.plusDays(1);
+   }
+
    /** 予約開戦の時刻制約（既定: 6〜48時間後・19〜23時）。書式は WarRules.validate 済み。 */
    private List<String> validateScheduleWindow(String scheduledStart) {
       List<String> errors = new ArrayList<>();
@@ -2443,12 +2494,17 @@ public class WarManager {
       }
 
       ConfigManager cfg = this.plugin.getConfigManager();
-      LocalDateTime now = LocalDateTime.now();
+      // 開戦時刻は war.schedule-timezone（既定 JST）の壁時計で扱う。
+      // サーバー時刻（UTC）で見ると 19〜23時 の枠が日本時間の午前4〜8時になる
+      LocalDateTime now = LocalDateTime.now(cfg.warScheduleZone);
       if (t.isBefore(now.plusHours(cfg.warScheduleMinHours))) {
          errors.add("開戦日時は " + cfg.warScheduleMinHours + " 時間以上先を指定してください。");
       }
 
-      if (t.isAfter(now.plusHours(cfg.warScheduleMaxHours))) {
+      // 上限に1日ぶん余裕を持たせるのは、時間帯の枠へ送る（snapIntoWindow）と
+      // 最大で翌日の開始時まで繰り下がるため。ここを厳密にすると、
+      // プレイヤーが選べる最長の「N時間後」が枠へ送られた瞬間に弾かれて詰む。
+      if (t.isAfter(now.plusHours(cfg.warScheduleMaxHours).plusDays(1))) {
          errors.add("開戦日時は " + cfg.warScheduleMaxHours + " 時間以内を指定してください。");
       }
 

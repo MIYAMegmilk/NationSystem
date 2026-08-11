@@ -83,11 +83,18 @@ public class NationManager {
    private static final long HOME_WARMUP_STEP_MILLIS = HOME_WARMUP_STEP_TICKS * 50L;
    /** これ以上動いたら詠唱をキャンセルする距離（ブロック）。視点を動かすだけなら許容する。 */
    private static final double HOME_WARMUP_TOLERANCE = 0.5;
+   /** 国名として使える最大文字数。DB は utf8mb4 で 191 まで入るが、チャットと GUI の見た目でここまでに切る。 */
+   private static final int NAME_MAX_LENGTH = 16;
+   /** 他サーバーの改名・建国を取り込む間隔（tick）。20 tick = 1秒なので 1200 tick = 60秒。 */
+   private static final long NAME_SYNC_PERIOD_TICKS = 1200L;
+   /** 1周期で読み直す「知らない国」の上限。取りこぼしても次の周期で拾えるので急がない。 */
+   private static final int NAME_SYNC_MAX_NEW_PER_PASS = 5;
 
    public NationManager(NationPlugin plugin) {
       this.plugin = plugin;
       this.load();
       this.startCapCheckTask();
+      this.startNameSyncTask();
    }
 
    public void load() {
@@ -115,7 +122,7 @@ public class NationManager {
    /** {@code {nations}} の1行を {@link Nation} に組み立てる。{@link #load()} と {@link #reloadNation(int)} で共通。 */
    private Nation readNation(ResultSet rs) throws SQLException {
       Location loc = new Location(Bukkit.getWorld(rs.getString("core_world")), rs.getInt("core_x"), rs.getInt("core_y"), rs.getInt("core_z"));
-      return new Nation(
+      Nation nation = new Nation(
          rs.getInt("id"),
          rs.getString("name"),
          UUID.fromString(rs.getString("leader_uuid")),
@@ -130,6 +137,9 @@ public class NationManager {
          rs.getString("immune_until") != null ? LocalDateTime.parse(rs.getString("immune_until")) : null,
          rs.getString("cap_warn_since") != null ? LocalDateTime.parse(rs.getString("cap_warn_since")) : null
       );
+      // コンストラクタの引数が既に13個あるので、改名日時は setter で入れる（1.6.4 で追加した列）
+      nation.setRenamedAt(rs.getString("renamed_at") != null ? LocalDateTime.parse(rs.getString("renamed_at")) : null);
+      return nation;
    }
 
    public boolean isPlayerInNation(Player player, int nationId) {
@@ -866,6 +876,209 @@ public class NationManager {
          // 読めなかったときにキャッシュまで消すと国そのものが見えなくなるので、手元の値で耐える。
          this.plugin.getLogger().warning("国家 " + id + " の再読み込みに失敗しました: " + e.getMessage());
          return this.cache.get(id);
+      }
+   }
+
+   /**
+    * 国名を変更する（1.6.4）。代表だけが実行でき、費用は無料。
+    * クールタイムは {@code nation.rename-cooldown-days}（既定7日）で、<b>初回だけは待たずに変えられる</b>。
+    *
+    * <p>3台が同じ DB を共有しているので、判定は手元のキャッシュではなく
+    * <b>読み直した DB の値</b>で行い、書き込みは「読んだときの renamed_at と一致していたら」という
+    * 条件付き UPDATE にしてある（compare-and-swap）。2台で同時に叩かれても片方しか通らない。
+    * 日時は ISO 文字列で入っているため、大小比較ではなく<b>一致</b>で見ている（桁揺れの影響を受けない）。
+    *
+    * @return 失敗した理由。成功したら null
+    */
+   public String renameNation(Player player, String rawName) {
+      Nation own = this.getNationByLeader(player.getUniqueId());
+      if (own == null) {
+         return "国名を変えられるのは国家の代表だけです。";
+      }
+
+      String problem = validateNationName(rawName);
+      if (problem != null) {
+         return problem;
+      }
+
+      String name = rawName.trim();
+      // 他鯖での改名を取りこぼしたまま判定しないよう、必ず読み直してから見る
+      Nation nation = this.reloadNation(own.getId());
+      if (nation == null) {
+         return "国家が見つかりません。解散された可能性があります。";
+      }
+
+      if (nation.getName().equals(name)) {
+         return "すでにその名前です。";
+      }
+
+      // キャッシュは他鯖の建国を知らないことがあるので、ここは早期の親切表示。最終的な排他は UNIQUE 制約
+      Optional<Nation> conflict = this.getNationByName(name);
+      if (conflict.isPresent() && conflict.get().getId() != nation.getId()) {
+         return "その名前は既に使われています。";
+      }
+
+      LocalDateTime now = LocalDateTime.now();
+      LocalDateTime last = nation.getRenamedAt();
+      int cooldownDays = this.plugin.getConfigManager().renameCooldownDays;
+      if (last != null) {
+         LocalDateTime usableAt = last.plusDays(cooldownDays);
+         if (now.isBefore(usableAt)) {
+            return "改名はあと " + describeRemaining(now, usableAt) + " 待つ必要があります。";
+         }
+      }
+
+      String previous = nation.getName();
+      String sql = last == null
+         ? "UPDATE {nations} SET name = ?, renamed_at = ? WHERE id = ? AND renamed_at IS NULL"
+         : "UPDATE {nations} SET name = ?, renamed_at = ? WHERE id = ? AND renamed_at = ?";
+
+      try (
+         Connection conn = this.plugin.getDatabaseManager().getConnection();
+         PreparedStatement ps = conn.prepareStatement(this.sql(sql));
+      ) {
+         ps.setString(1, name);
+         ps.setString(2, now.toString());
+         ps.setInt(3, nation.getId());
+         if (last != null) {
+            ps.setString(4, last.toString());
+         }
+
+         if (ps.executeUpdate() != 1) {
+            // 条件が外れた＝この隙に別サーバーで改名された
+            this.reloadNation(nation.getId());
+            return "ほかのサーバーで先に改名されました。もう一度確認してください。";
+         }
+      } catch (SQLException e) {
+         // name は UNIQUE なので、実運用でここに来るのはほぼ名前の重複
+         this.plugin.getLogger().warning("国家 " + nation.getId() + " の改名に失敗しました: " + e.getMessage());
+         return "その名前は使えませんでした。既に使われている可能性があります。";
+      }
+
+      Nation renamed = this.reloadNation(nation.getId());
+      String applied = renamed != null ? renamed.getName() : name;
+      this.plugin.getLogManager().log(nation.getId(), "NAME", player.getName() + " が国名を「" + previous + "」から「" + applied + "」へ変更。");
+
+      // 全体告知はしない。3台にまたがる告知の仕組みが無く、実行した鯖にだけ流れると誤解を生むため
+      Component notice = Component.text("国名が「" + previous + "」から「" + applied + "」に変わりました。", NamedTextColor.AQUA);
+      for (UUID member : this.getNationMembers(nation.getId())) {
+         Player online = Bukkit.getPlayer(member);
+         if (online != null) {
+            online.sendMessage(notice);
+         }
+      }
+
+      return null;
+   }
+
+   /**
+    * 国名として使えるかを見る。建国時（チャット入力をそのまま INSERT）には無い検査で、
+    * 改名で新設したもの。
+    *
+    * @return 問題の説明。使えるなら null
+    */
+   private static String validateNationName(String raw) {
+      if (raw == null) {
+         return "国名を指定してください。";
+      }
+
+      String name = raw.trim();
+      if (name.isEmpty()) {
+         return "国名を指定してください。";
+      }
+
+      if (name.length() > NAME_MAX_LENGTH) {
+         return "国名は " + NAME_MAX_LENGTH + " 文字までです（指定は " + name.length() + " 文字）。";
+      }
+
+      // セクション記号を通すと色付きの国名が作れてしまい、他国になりすませる
+      if (name.indexOf('§') >= 0 || name.indexOf('&') >= 0) {
+         return "国名に色コード（§ や &）は使えません。";
+      }
+
+      for (int i = 0; i < name.length(); i++) {
+         char c = name.charAt(i);
+         if (Character.isISOControl(c)) {
+            return "国名に制御文字は使えません。";
+         }
+      }
+
+      return null;
+   }
+
+   /** 「3日4時間」「12分」のような残り時間の文字列。0 に近いときは「まもなく」。 */
+   private static String describeRemaining(LocalDateTime from, LocalDateTime to) {
+      long minutes = java.time.Duration.between(from, to).toMinutes();
+      if (minutes <= 0L) {
+         return "まもなく";
+      }
+
+      long days = minutes / 1440L;
+      long hours = minutes % 1440L / 60L;
+      if (days > 0L) {
+         return days + "日" + (hours > 0L ? hours + "時間" : "");
+      }
+
+      return hours > 0L ? hours + "時間" + minutes % 60L + "分" : minutes + "分";
+   }
+
+   /**
+    * 他サーバーでの改名・建国を取り込む（1.6.4）。
+    *
+    * <p>cache は起動時の {@link #load()} でしか埋まらないため、別サーバーで改名しても
+    * こちらには古い名前が残り続ける（{@code /nation list}・GUI・PvP の警告など表示のすべてに出る）。
+    * 60秒ごとに id と名前だけを読み、変わっていた国だけメインスレッドで差し替える。
+    *
+    * <p>クエリは1周期あたり1本で、行数は国家数ぶんだけ。DB 待ちでメインスレッドを止めないよう
+    * 読み取りは非同期、キャッシュへの反映はメインスレッドで行う（{@code WarSyncManager} と同じ作法）。
+    */
+   public void startNameSyncTask() {
+      Bukkit.getScheduler()
+         .runTaskTimerAsynchronously(
+            this.plugin,
+            () -> {
+               Map<Integer, String> fresh = new HashMap<>();
+
+               try (
+                  Connection conn = this.plugin.getDatabaseManager().getConnection();
+                  Statement stmt = conn.createStatement();
+                  ResultSet rs = stmt.executeQuery(this.sql("SELECT id, name FROM {nations}"));
+               ) {
+                  while (rs.next()) {
+                     fresh.put(rs.getInt("id"), rs.getString("name"));
+                  }
+               } catch (SQLException e) {
+                  this.plugin.getLogger().warning("国名の同期に失敗しました: " + e.getMessage());
+                  return;
+               }
+
+               Bukkit.getScheduler().runTask(this.plugin, () -> this.applySyncedNames(fresh));
+            },
+            NAME_SYNC_PERIOD_TICKS,
+            NAME_SYNC_PERIOD_TICKS
+         );
+   }
+
+   /** メインスレッドで呼ぶこと。cache は ConcurrentHashMap ではないので非同期から触らない。 */
+   private void applySyncedNames(Map<Integer, String> fresh) {
+      int loadedNew = 0;
+
+      for (Map.Entry<Integer, String> entry : fresh.entrySet()) {
+         Nation known = this.cache.get(entry.getKey());
+         if (known == null) {
+            // 別サーバーで建国された国。全列が要るので id 指定で読み直す。
+            // 1周期に読む数を絞る（取りこぼしても次の周期で拾えるため、急ぐ必要がない）
+            if (loadedNew < NAME_SYNC_MAX_NEW_PER_PASS) {
+               loadedNew++;
+               this.reloadNation(entry.getKey());
+            }
+            continue;
+         }
+
+         if (!known.getName().equals(entry.getValue())) {
+            this.plugin.getLogger().info("他サーバーでの改名を取り込みました: 「" + known.getName() + "」→「" + entry.getValue() + "」");
+            known.setName(entry.getValue());
+         }
       }
    }
 
